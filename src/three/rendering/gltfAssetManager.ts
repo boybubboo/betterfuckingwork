@@ -27,7 +27,7 @@ import type {
   VertexPaintStroke,
   VisualStyleId,
 } from '../../types/maker';
-import { getAssetBlob } from '../../utils/vaults/assetVault';
+import { getAssetBlob, saveAssetRecord } from '../../utils/vaults/assetVault';
 import { uid } from '../../utils/terrain';
 import { getTerrainTextureAtlas } from './proceduralTextures';
 import { applyVertexPaintStrokesToObject } from './vertexPainter';
@@ -343,6 +343,131 @@ function prepareGLTFScene(gltf: GLTF, category: AssetCategory): CachedGLTF {
       downsampleGLTFTexture(std.bumpMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
     });
   }
+
+  // Fix common Blender FBX->GLB & Reallusion CC4/CC5 GameBase material artifacts:
+  // 1. Opaque body/skin meshes exported with alphaMode=BLEND (transparent=true, depthWrite=false)
+  //    cause severe back-over-front triangle tearing on solid skin/mouth/neck geometry.
+  // 2. Unpacked/dark CC5 roughness & metallic maps from Blender FBX import make matte skin & hair
+  //    render as shiny reflective plastic.
+  const isCharacterGlb =
+    category === 'character' ||
+    allMeshes.some(
+      (m) =>
+        Boolean((m as THREE.SkinnedMesh).isSkinnedMesh) ||
+        /^(cc_game_|cc_base_)/i.test(m.name || '')
+    );
+  if (isCharacterGlb) {
+    const isCCAsset = allMeshes.some((m) => {
+      if (/^(cc_game_|cc_base_)/i.test(m.name || '')) return true;
+      const ms = Array.isArray(m.material) ? m.material : [m.material];
+      return ms.some((mm) => /^(ga_skin|std_skin|std_eye|std_cornea|std_upper_teeth|std_lower_teeth)/i.test(mm?.name || ''));
+    });
+
+    const sanitizedMats = new Set<THREE.Material>();
+    for (const mesh of allMeshes) {
+      const meshName = (mesh.name || '').toLowerCase();
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (!mat || sanitizedMats.has(mat)) continue;
+        sanitizedMats.add(mat);
+
+        const std = mat as THREE.MeshStandardMaterial & {
+          clearcoat?: number;
+          sheen?: number;
+          specularIntensity?: number;
+          ior?: number;
+        };
+        const matName = (mat.name || '').toLowerCase();
+        const combined = `${meshName} ${matName}`;
+
+        const isCorneaOrTear = /(cornea|tearline|eyeocclusion|occlusion)/i.test(combined);
+        const isGenuineTranslucent =
+          isCorneaOrTear ||
+          /(glass|lens|crystal|water|bubble|halo|aura|glow|ghost|hologram|wing_?trans)/i.test(combined) ||
+          (typeof std.opacity === 'number' && std.opacity < 0.88);
+        const isHairOrBrowCard =
+          /(hair|mane|brow|lash|fur|feather|fringe|beard|mustache|_transparency|^__transparency)/i.test(combined);
+        const isSolidSkinOrBody =
+          /(ga_skin|std_skin|cc_game_body|cc_game_tongue|cc_base_body|std_eye|std_upper_teeth|std_lower_teeth|cc_base_teeth)/i.test(
+            combined
+          );
+        const isEyeOrTeeth = /(std_eye|cc_base_eye|teeth|tooth)/i.test(combined);
+        const isMetallicMat =
+          /(metal|iron|steel|gold|silver|bronze|chrome|armor|blade|sword|buckle|jewelry|ring|coin|crown)/i.test(
+            combined
+          );
+
+        if (isCorneaOrTear) {
+          // Keep wet cornea subtle and clean so it never clouds the eyeball underneath
+          std.transparent = true;
+          std.depthWrite = false;
+          if (typeof std.opacity === 'number' && std.opacity > 0.14) std.opacity = 0.08;
+          if (typeof std.metalness === 'number') std.metalness = 0;
+          std.metalnessMap = null;
+          if (typeof std.roughness === 'number') std.roughness = Math.min(std.roughness, 0.15);
+          std.needsUpdate = true;
+          continue;
+        }
+
+        // 1. Eliminate alphaMode=BLEND tearing on solid body/skin/eye/teeth & hair/brow cards
+        if (std.transparent && !isGenuineTranslucent) {
+          std.transparent = false;
+          std.depthWrite = true;
+          std.opacity = 1;
+          if (isHairOrBrowCard && !isSolidSkinOrBody) {
+            // Crisp Z-buffered alpha-cutout + DoubleSide for hair/mane/eyebrow cards
+            std.alphaTest = Math.max(std.alphaTest || 0, 0.35);
+            std.side = THREE.DoubleSide;
+          } else {
+            // Solid opaque skin/body/eye/teeth: ignore stray opacity map to prevent holes & back-over-front tearing
+            std.alphaTest = 0;
+            std.alphaMap = null;
+          }
+          std.needsUpdate = true;
+        } else if (isSolidSkinOrBody) {
+          std.transparent = false;
+          std.depthWrite = true;
+          std.alphaTest = 0;
+          std.alphaMap = null;
+        } else if (isHairOrBrowCard) {
+          // Ensure CC5 mane/hair cards (Top_Mane, Back_Mane_Upper/Lower, hair_B) stay visible from all angles
+          std.side = THREE.DoubleSide;
+          if (std.alphaMap) {
+            std.transparent = false;
+            std.depthWrite = true;
+            std.alphaTest = Math.max(std.alphaTest || 0, 0.35);
+          }
+          std.needsUpdate = true;
+        }
+
+        // 2. Eliminate glossy plastic / metallic specular glare on CC4/CC5 matte skin, hair, brows, teeth & eyes
+        if (isCCAsset && !isGenuineTranslucent && !isMetallicMat) {
+          if (typeof std.metalness === 'number') std.metalness = 0;
+          std.metalnessMap = null;
+          if (typeof std.clearcoat === 'number') std.clearcoat = 0;
+          if (typeof std.sheen === 'number') std.sheen = 0;
+          if (typeof std.specularIntensity === 'number') std.specularIntensity = isEyeOrTeeth ? 0.3 : 0.08;
+          if (typeof std.ior === 'number' && !isEyeOrTeeth) std.ior = 1.25;
+
+          if (isEyeOrTeeth) {
+            std.roughnessMap = null;
+            if (typeof std.roughness === 'number') {
+              std.roughness = /teeth|tooth/i.test(combined) ? 0.55 : 0.38;
+            }
+            if (typeof std.envMapIntensity === 'number') std.envMapIntensity = 0.3;
+          } else {
+            // Skin, tongue, hair, mane, eyebrows: soft natural matte finish
+            std.roughnessMap = null;
+            if (typeof std.roughness === 'number') {
+              std.roughness = isHairOrBrowCard ? 0.92 : 0.9;
+            }
+            if (typeof std.envMapIntensity === 'number') std.envMapIntensity = 0.16;
+          }
+          std.needsUpdate = true;
+        }
+      }
+    }
+  }
   ensureObjectGeometriesHaveUV(root);
   const animations = gltf.animations ?? [];
   sanitizeObjectMorphTargets(root, { animations });
@@ -628,6 +753,110 @@ export function evictCachedAsset(assetId: string): void {
   parsedCache.delete(assetId);
   pendingLoads.delete(assetId);
   notifyAssetCache();
+}
+
+/**
+ * Losslessly removes the `animations` array from a GLB binary's JSON chunk while keeping
+ * the BIN chunk 100% byte-for-byte intact (preserving all vertices, UVs, PBR textures,
+ * skeletons, and blendshapes/shape keys without re-encoding).
+ */
+export function stripGlbEmbeddedAnimations(buffer: ArrayBuffer): {
+  buffer: ArrayBuffer;
+  removedCount: number;
+} {
+  if (buffer.byteLength < 20) return { buffer, removedCount: 0 };
+  const view = new DataView(buffer);
+  const magic = view.getUint32(0, true);
+  const version = view.getUint32(4, true);
+  // 0x46546C67 = 'glTF'
+  if (magic !== 0x46546c67 || version !== 2) {
+    return { buffer, removedCount: 0 };
+  }
+
+  const jsonChunkLen = view.getUint32(12, true);
+  const jsonChunkType = view.getUint32(16, true);
+  // 0x4E4F534A = 'JSON'
+  if (jsonChunkType !== 0x4e4f534a || 20 + jsonChunkLen > buffer.byteLength) {
+    return { buffer, removedCount: 0 };
+  }
+
+  const jsonBytes = new Uint8Array(buffer, 20, jsonChunkLen);
+  const jsonText = new TextDecoder('utf-8').decode(jsonBytes).replace(/\0+$/, '').trim();
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(jsonText) as Record<string, unknown>;
+  } catch {
+    return { buffer, removedCount: 0 };
+  }
+
+  const existingAnims = Array.isArray(parsed.animations) ? parsed.animations : [];
+  if (existingAnims.length === 0) {
+    return { buffer, removedCount: 0 };
+  }
+  const removedCount = existingAnims.length;
+  delete parsed.animations;
+
+  const encoded = new TextEncoder().encode(JSON.stringify(parsed));
+  const paddedJsonLen = Math.ceil(encoded.byteLength / 4) * 4;
+  const remainingStart = 20 + jsonChunkLen;
+  const remainingLen = buffer.byteLength - remainingStart;
+  const totalLen = 20 + paddedJsonLen + remainingLen;
+
+  const out = new Uint8Array(totalLen);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, 0x46546c67, true); // 'glTF'
+  outView.setUint32(4, 2, true); // version 2
+  outView.setUint32(8, totalLen, true);
+  outView.setUint32(12, paddedJsonLen, true);
+  outView.setUint32(16, 0x4e4f534a, true); // 'JSON'
+  out.set(encoded, 20);
+  for (let i = encoded.byteLength; i < paddedJsonLen; i++) {
+    out[20 + i] = 0x20; // ASCII space padding per glTF 2.0 spec
+  }
+  if (remainingLen > 0) {
+    out.set(new Uint8Array(buffer, remainingStart, remainingLen), 20 + paddedJsonLen);
+  }
+
+  return { buffer: out.buffer, removedCount };
+}
+
+/**
+ * Strips all embedded animations from a stored custom GLB asset in IndexedDB,
+ * updates its metadata to use the procedural rig cleanly, and evicts the runtime cache.
+ */
+export async function stripAssetEmbeddedAnimations(
+  meta: CustomAssetMeta
+): Promise<{ updatedMeta: CustomAssetMeta; removedCount: number }> {
+  const rawBuffer = await getAssetBlob(meta.id);
+  let nextBuffer = rawBuffer;
+  let removedCount = meta.animationClips?.length ?? 0;
+
+  if (rawBuffer) {
+    const stripped = stripGlbEmbeddedAnimations(rawBuffer);
+    nextBuffer = stripped.buffer;
+    if (stripped.removedCount > 0) {
+      removedCount = stripped.removedCount;
+    }
+  }
+
+  const baseRigSettings = meta.rigSettings ?? parsedCache.get(meta.id)?.defaultRigSettings;
+  const nextRigSettings: CustomRigSettings | undefined = baseRigSettings
+    ? { ...baseRigSettings, mode: 'procedural' }
+    : undefined;
+
+  const updatedMeta: CustomAssetMeta = {
+    ...meta,
+    byteSize: nextBuffer ? nextBuffer.byteLength : meta.byteSize,
+    animationClips: [],
+    clipMap: {},
+    rigSettings: nextRigSettings,
+  };
+
+  if (nextBuffer) {
+    await saveAssetRecord(updatedMeta, nextBuffer);
+  }
+  evictCachedAsset(meta.id);
+  return { updatedMeta, removedCount };
 }
 
 export async function registerGeneratedGlbAsset(opts: {
@@ -1365,6 +1594,7 @@ function instantiateFromCached(
           instance.activeDriver = 'clip';
         } else {
           instance.activeDriver = 'none';
+          proceduralRig?.updateSpeechAnimation(dt, true);
         }
       }
     },

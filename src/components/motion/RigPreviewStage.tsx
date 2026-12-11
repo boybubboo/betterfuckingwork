@@ -66,9 +66,15 @@ import {
 } from '../../three/animation/motionStudioProps';
 import { buildQuickJointList } from './MotionEditorPanel';
 
+import type { VoiceOverrideFrame } from '../../three/animation/voiceDirector';
+import {
+  inspectCharacterVoiceRig,
+  type VoiceRigInspectionReport,
+} from '../../three/characterMaker/mouthAnimator';
+
 export type PropGizmoMode = 'translate' | 'rotate' | 'scale';
 
-export type StageCameraPreset = 'front' | 'side' | 'back' | 'threeQuarter';
+export type StageCameraPreset = 'front' | 'side' | 'back' | 'threeQuarter' | 'head';
 export type GizmoAxisFilter = 'all' | 'X' | 'Y' | 'Z';
 
 export interface OnionSkinPose {
@@ -330,6 +336,12 @@ export interface RigPreviewStageProps {
   measureChainSeamRef?: React.MutableRefObject<
     ((stepA: LogicChainStep, stepB: LogicChainStep) => number) | null
   >;
+  voiceFrameRef?: React.RefObject<VoiceOverrideFrame | null>;
+  /** Suppresses embedded GLB AnimationMixer clips (e.g. iClone takes) during Voice directing. */
+  suppressEmbeddedClips?: boolean;
+  /** Holds body in calm rest pose while animating Voice mouth, blinking, eyebrows, and head. */
+  holdBodyStill?: boolean;
+  onVoiceRigInspected?: (report: VoiceRigInspectionReport | null) => void;
   onRuntimeReady?: (info: {
     boneNames: string[];
     rigSettings: CustomRigSettings;
@@ -383,6 +395,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   captureLivePoseRef,
   capturePoseThumbnailRef,
   measureChainSeamRef,
+  voiceFrameRef,
+  suppressEmbeddedClips = false,
+  holdBodyStill = false,
+  onVoiceRigInspected,
   onRuntimeReady,
   onDriverChange,
   onTestStatusChange,
@@ -420,6 +436,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onSelectPoseBone,
     onGizmoRotateBone,
     onPlayheadTick,
+    voiceFrameRef,
+    suppressEmbeddedClips,
+    holdBodyStill,
+    onVoiceRigInspected,
     onRuntimeReady,
     onDriverChange,
     onTestStatusChange,
@@ -456,6 +476,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onSelectPoseBone,
     onGizmoRotateBone,
     onPlayheadTick,
+    voiceFrameRef,
+    suppressEmbeddedClips,
+    holdBodyStill,
+    onVoiceRigInspected,
     onRuntimeReady,
     onDriverChange,
     onTestStatusChange,
@@ -1235,8 +1259,16 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
 
       try {
         if (inst) {
+          inst.proceduralRig?.setVoiceOverride(cur.voiceFrameRef?.current ?? null);
+          if (cur.suppressEmbeddedClips && inst.mixer) {
+            inst.mixer.stopAllAction();
+          }
           if (!cur.paused) {
-            inst.update(dt, 1);
+            if (cur.holdBodyStill && inst.proceduralRig) {
+              inst.proceduralRig.updateVoiceOnly(dt);
+            } else {
+              inst.update(dt, 1);
+            }
           } else if (
             cur.testOverride?.kind === 'manualBone' ||
             cur.testOverride?.kind === 'poseSnapshot' ||
@@ -1722,7 +1754,15 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   }, [lockCameraOrbit]);
 
   // 2. Load / swap the model instance when asset OR universal actorTarget changes
-  const clipMapSignature = useMemo(() => JSON.stringify(asset?.clipMap ?? {}), [asset?.clipMap]);
+  const clipMapSignature = useMemo(
+    () =>
+      JSON.stringify({
+        clipMap: asset?.clipMap ?? {},
+        clips: asset?.animationClips?.length ?? 0,
+        bytes: asset?.byteSize ?? 0,
+      }),
+    [asset?.clipMap, asset?.animationClips?.length, asset?.byteSize]
+  );
   const actorTargetKey = useMemo(
     () => (actorTarget ? describeTargetKey(actorTarget) : `legacy:${asset?.id ?? 'none'}`),
     [actorTarget, asset?.id]
@@ -1731,8 +1771,64 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   const computeCameraVectorsForBounds = (
     center: THREE.Vector3,
     radius: number,
-    preset: StageCameraPreset
+    preset: StageCameraPreset,
+    inst?: CustomModelInstance | null,
+    boundsSize?: THREE.Vector3
   ): { pos: THREE.Vector3; target: THREE.Vector3 } => {
+    if (preset === 'head') {
+      const target = new THREE.Vector3(
+        center.x,
+        center.y + (boundsSize ? boundsSize.y * 0.34 : radius * 0.56),
+        center.z
+      );
+      if (inst) {
+        inst.group.updateWorldMatrix(true, true);
+        let focusObj: THREE.Object3D | null = null;
+        let jawBoneObj: THREE.Object3D | null = null;
+        let fallbackHeadBone: THREE.Object3D | null = null;
+        inst.group.traverse((obj) => {
+          if (obj.name === 'Mouth3DCavityContents') {
+            focusObj = obj;
+          } else if (!focusObj && /^CharEye_\d+$/.test(obj.name)) {
+            focusObj = obj;
+          }
+          if ((obj as THREE.Bone).isBone) {
+            const low = obj.name.toLowerCase();
+            if (!jawBoneObj && (low === 'jaw' || low.includes('jawroot') || low.includes('jaw_root') || low.endsWith('_jaw'))) {
+              jawBoneObj = obj;
+            }
+            if (!fallbackHeadBone && low.includes('head') && !low.includes('end') && !low.includes('top') && !low.includes('nub')) {
+              fallbackHeadBone = obj;
+            }
+          }
+        });
+        if (focusObj) {
+          const wp = new THREE.Vector3();
+          (focusObj as THREE.Object3D).getWorldPosition(wp);
+          target.set(center.x, wp.y + 0.02, wp.z);
+        } else if (jawBoneObj) {
+          const wp = new THREE.Vector3();
+          getBoneWorldPosition(jawBoneObj, wp);
+          target.set(wp.x, wp.y + Math.max(0.03, radius * 0.04), wp.z);
+        } else {
+          const headNode = inst.proceduralRig?.getRoleBoneNode('head') ?? fallbackHeadBone;
+          if (headNode) {
+            const wp = new THREE.Vector3();
+            getBoneWorldPosition(headNode, wp);
+            target.set(wp.x, wp.y + Math.max(0.04, radius * 0.07), wp.z);
+          }
+        }
+      }
+      const portraitDist = THREE.MathUtils.clamp(
+        (boundsSize ? boundsSize.y : radius * 1.65) * 0.48,
+        0.52,
+        1.45
+      );
+      return {
+        pos: new THREE.Vector3(target.x, target.y + 0.03, target.z + portraitDist),
+        target,
+      };
+    }
     const dist = Math.max(2.3, radius * 3.0);
     const target = center.clone();
     if (preset === 'front') {
@@ -1822,15 +1918,28 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       refs.gridHelper.scale.set(floorScale, 1, floorScale);
       refs.arrowMesh.position.set(0, 0.012, 1.32 * floorScale);
       refs.controls.maxDistance = Math.max(12, stageRadius * 6);
-      refs.controls.minDistance = Math.max(0.6, stageRadius * 0.45);
+      refs.controls.minDistance =
+        cameraPreset === 'head' ? 0.22 : Math.max(0.6, stageRadius * 0.45);
 
       if (runtime) {
-        const framed = computeCameraVectorsForBounds(runtime.boundsCenter, runtime.radius, cameraPreset);
+        const framed = computeCameraVectorsForBounds(
+          runtime.boundsCenter,
+          runtime.radius,
+          cameraPreset,
+          inst,
+          runtime.boundsSize
+        );
         refs.camGoalPos = framed.pos;
         refs.camGoalTarget = framed.target;
       }
 
       applyXrayToInstance(inst, cur.xrayMesh);
+      if (cur.suppressEmbeddedClips) {
+        inst.mixer?.stopAllAction();
+        if (inst.rigSettings.mode !== 'procedural') {
+          inst.applyRigSettings({ ...inst.rigSettings, mode: 'procedural' });
+        }
+      }
       inst.setAction(cur.previewSlot, 0.05);
       if (cur.testOverride) {
         inst.setTestOverride(cur.testOverride);
@@ -1959,6 +2068,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         }
         refs.modelContainer.position.y =
           ctx?.interactedObjectId === 'ridingHorse' ? 0.79 * charScale : 0;
+        cur.onVoiceRigInspected?.(inspectCharacterVoiceRig(inst.modelRoot));
         cur.onRuntimeReady?.({
           boneNames: loadedBones,
           rigSettings: {
@@ -1978,6 +2088,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               runtime.quadrupedRig
           ),
         });
+      } else {
+        cur.onVoiceRigInspected?.(inspectCharacterVoiceRig(inst.modelRoot));
       }
     };
 
@@ -2332,13 +2444,24 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     if (!refs || cameraResetNonce === 0) return;
     const rt = refs.studioRuntime;
     if (rt) {
-      const framed = computeCameraVectorsForBounds(rt.boundsCenter, rt.radius, cameraPreset);
+      refs.controls.minDistance =
+        cameraPreset === 'head' ? 0.22 : Math.max(0.6, Math.max(1.0, Math.min(4.8, rt.radius)) * 0.45);
+      const framed = computeCameraVectorsForBounds(
+        rt.boundsCenter,
+        rt.radius,
+        cameraPreset,
+        refs.instance,
+        rt.boundsSize
+      );
       refs.camGoalPos = framed.pos;
       refs.camGoalTarget = framed.target;
       return;
     }
-    refs.camGoalTarget = new THREE.Vector3(0, 0.95, 0);
-    if (cameraPreset === 'front') {
+    refs.camGoalTarget = new THREE.Vector3(0, cameraPreset === 'head' ? 1.48 : 0.95, 0);
+    if (cameraPreset === 'head') {
+      refs.controls.minDistance = 0.22;
+      refs.camGoalPos = new THREE.Vector3(0, 1.5, 0.92);
+    } else if (cameraPreset === 'front') {
       refs.camGoalPos = new THREE.Vector3(0, 1.35, 3.5);
     } else if (cameraPreset === 'side') {
       refs.camGoalPos = new THREE.Vector3(3.5, 1.35, 0.15);

@@ -1409,13 +1409,18 @@ export function applyMouthRecessToGeometry(params: MouthRecessBuildParams): Mout
     const ooPuckerAmt = Math.min(0.012, Math.max(0.006, lipSpanU * 0.19));
     const ooFrontSurface = THREE.MathUtils.smoothstep(curvedN, -sharpDrop * 2.5, -sharpDrop * 0.2);
     const ooDn = ooPuckerAmt * (0.35 + 0.65 * archCenter) * lipBandVert * uMaskLip * ooFrontSurface;
-    const ooDv =
-      (upperSide * upperVertFade * 0.16 - lowerSide * lowerVertFade * 0.38) *
+    const ooDvOpen =
+      (upperSide * upperVertFade * 0.16 - lowerSide * lowerVertFade * 0.2) *
       openTravel *
       archCenter *
       uMaskLip *
       lipDepthWeight;
-    writeDelta(dRoundOo, idx3, ooDu, ooDv, ooDn);
+    // Both lips curl in toward the mouth line at the sides while the middle stays open, so the
+    // opening becomes a ring (tiny circle when pursed, big circle with the jaw open)
+    const ooSidePinch = THREE.MathUtils.smoothstep(archNorm, 0.12, 0.85);
+    const ooDvPinch =
+      -(v - vMid) * 0.62 * ooSidePinch * lipBandVert * uMaskLip * frontMask;
+    writeDelta(dRoundOo, idx3, ooDu, ooDvOpen + ooDvPinch, ooDn);
 
     // 4. mouthWideEe: stretch corners wide horizontally & lift upper lip slightly
     const eeDu = signU * cornerMask * lipSpanU * 0.24;
@@ -1441,10 +1446,21 @@ export function applyMouthRecessToGeometry(params: MouthRecessBuildParams): Mout
       (1 - THREE.MathUtils.smoothstep(absU, lipSpanU * 0.65, lipSpanU * 1.15));
     const snarlFlareW = upperSide * upperVertFade * canineU * lipDepthWeight;
     const snarlDrop = Math.min(0.016, Math.max(0.008, lipSpanU * 0.22));
+    // Full-width upper lip arch: curling (negative) drops the whole lip, the sides most and the
+    // centre least but still down, so it never rides up into the nose.
+    // Uses frontMask rather than lipDepthWeight so the recessed centre moves with the sides
+    // instead of staying put and kinking
+    const upperArchW =
+      THREE.MathUtils.smoothstep(v, vMid - 0.004, vMid + 0.004) *
+      upperVertFade *
+      (1 - THREE.MathUtils.smoothstep(absU, lipSpanU * 1.15, lipSpanU * 1.7)) *
+      frontMask;
+    const archParabola = 1.2 * archNorm * archNorm - 0.2;
     const snarlDv =
-      -cornerMask * snarlDrop +
-      snarlFlareW * (openTravel * 0.36) -
-      lowerSide * lowerVertFade * archCenter * uMaskLip * lipDepthWeight * (openTravel * 0.22);
+      -cornerMask * snarlDrop * 0.5 +
+      snarlFlareW * (openTravel * 0.2) +
+      upperArchW * openTravel * archParabola * 1.4 -
+      lowerSide * lowerVertFade * archCenter * uMaskLip * lipDepthWeight * (openTravel * 0.04);
     const snarlDn = snarlFlareW * 0.0065;
     const snarlDu = signU * cornerMask * lipSpanU * 0.08;
     writeDelta(dSnarl, idx3, snarlDu, snarlDv, snarlDn);

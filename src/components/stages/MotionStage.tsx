@@ -24,6 +24,7 @@ import {
   Layers,
   Link2,
   Lock,
+  Mic,
   Minus,
   Pause,
   Play,
@@ -129,6 +130,7 @@ import { MotionAssignModal } from '../motion/MotionAssignModal';
 import { MixamoImportModal } from '../motion/MixamoImportModal';
 import { MotionBrowserPanel } from '../motion/MotionBrowserPanel';
 import { ContextualObjectMotionsPanel } from '../motion/ContextualObjectMotionsPanel';
+import { VoiceLipSyncStage } from '../motion/VoiceLipSyncStage';
 import { PropPlacementPanel } from '../logic/PropPlacementPanel';
 import { HandPoseControlsCard, type HandEditTarget } from '../motion/HandPoseControlsCard';
 import {
@@ -3029,6 +3031,19 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               <Boxes size={12} />
               <span>Object Contexts</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsPlaying(false);
+                setStudioMode('voice');
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 normal-case ${EMBOSSED_TAB_BASE} ${
+                studioMode === 'voice' ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
+              }`}
+            >
+              <Mic size={12} />
+              <span>Voice</span>
+            </button>
           </div>
 
           {hasRig && studioMode === 'pose' && (
@@ -3066,6 +3081,10 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           {studioMode === 'actions' ? (
             <span className="text-xs font-bold text-[#41644D] dark:text-[#9CB8A5] tabular-nums">
               {store.currentProject?.enabledActions.length ?? 0} hero moves enabled
+            </span>
+          ) : studioMode === 'voice' ? (
+            <span className="text-xs font-bold text-[#41644D] dark:text-[#9CB8A5]">
+              Lip-Sync &amp; Facial Voice Studio
             </span>
           ) : hasRig && studioMode === 'chain' ? (
             <>
@@ -3214,7 +3233,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </>
           ) : null}
 
-          {studioMode !== 'actions' && studioMode !== 'chain' && (
+          {studioMode !== 'actions' && studioMode !== 'chain' && studioMode !== 'voice' && (
             <>
               {hasRig && (
                 <>
@@ -3310,6 +3329,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             setAssignModalOpen(true);
           }}
         />
+      ) : studioMode === 'voice' ? (
+        <VoiceLipSyncStage store={store} initialActorId={selectedActor?.id} />
       ) : !selectedActor || !effectiveRig ? (
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center">
           <div className={`max-w-md space-y-4 p-6 rounded-2xl ${EMBOSSED_PANEL_CLASS}`}>

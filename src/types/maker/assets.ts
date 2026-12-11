@@ -560,6 +560,14 @@ export interface VoiceClipMeta {
   byteSize: number;
   durationSec: number;
   createdAt: string;
+  performance?: {
+    script?: string;
+    words?: unknown[];
+    keys?: unknown[];
+    face?: unknown;
+    head?: unknown;
+    mood?: string;
+  };
 }
 
 export interface ExportedVoiceBundle {
@@ -764,7 +772,7 @@ export type StageTab =
   | 'interface'
   | 'vfx';
 
-export type MotionStudioSection = 'gait' | 'pose' | 'chain' | 'actions' | 'contexts';
+export type MotionStudioSection = 'gait' | 'pose' | 'chain' | 'actions' | 'contexts' | 'voice';
 export type LogicWorkspaceMode = 'rules' | 'flow';
 
 export type BiomeId =

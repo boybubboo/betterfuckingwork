@@ -33,6 +33,12 @@ import {
   SpeechVisemeBus,
   type SpeechVisemeFrame,
 } from '../../utils/audio/gibberishSpeech';
+import {
+  applyAutoBlinkToExternalFace,
+  applyVoiceFace,
+  resetVoiceFace,
+  type VoiceOverrideFrame,
+} from './voiceDirector';
 
 export const DEFAULT_SLOT_MOTION_TUNING: SlotMotionTuning = {
   speedMultiplier: 1.0,
@@ -1517,6 +1523,7 @@ export class ProceduralRigController {
   private previewHoldElapsed = 0;
   private blinkTimer = 1.6 + Math.random() * 2.4;
   private blinkActiveElapsed = -1;
+  private currentBlinkT = 0;
   private headLookTargetYaw = 0;
   private headLookTargetPitch = 0;
   private headLookTargetWeight = 0;
@@ -1560,6 +1567,8 @@ export class ProceduralRigController {
   private readonly speechVisemeFrame: SpeechVisemeFrame = createNeutralSpeechVisemeFrame();
   private speechHeadBobSmooth = 0;
   private speechHeadTiltSmooth = 0;
+  private voiceOverride: VoiceOverrideFrame | null = null;
+  private hadVoiceOverride = false;
 
   constructor(
     charRoot: THREE.Object3D,
@@ -1649,7 +1658,7 @@ export class ProceduralRigController {
     });
 
     this.sculptedHands = collectSculptedHandTargets(modelClone);
-    this.mouthTargets = collectMouthAnimTargets(modelClone);
+    this.mouthTargets = collectMouthAnimTargets(modelClone, this.charRoot);
     this.handBases = {
       left: this.captureHandBasis('left'),
       right: this.captureHandBasis('right'),
@@ -1991,7 +2000,6 @@ export class ProceduralRigController {
   }
 
   private updateEyelidBlinks(dt: number) {
-    if (this.eyelids.length === 0) return;
     const blinkDuration = 0.17;
     let blinkT = 0;
 
@@ -2019,12 +2027,33 @@ export class ProceduralRigController {
         this.blinkActiveElapsed = 0;
       }
     }
+    this.currentBlinkT = blinkT;
+
+    if (this.voiceOverride !== null) {
+      const autoOn = this.voiceOverride.autoBlink !== false;
+      const pulse = THREE.MathUtils.clamp(this.voiceOverride.blinkPulse ?? 0, 0, 1);
+      const effectiveBlink = Math.max(autoOn ? blinkT : 0, pulse);
+      const baseOpen = THREE.MathUtils.clamp(this.voiceOverride.face.eyeOpen, 0, 1.5);
+      const open = baseOpen > 0.25 ? baseOpen * (1 - effectiveBlink * 0.96) : baseOpen;
+      for (let i = 0; i < this.eyelids.length; i++) {
+        const lid = this.eyelids[i];
+        const frac =
+          open <= 1
+            ? THREE.MathUtils.lerp(1, lid.restClosedFrac, open)
+            : THREE.MathUtils.lerp(lid.restClosedFrac, 0, Math.min(1, (open - 1) * 2));
+        lid.node.rotation.x = THREE.MathUtils.lerp(lid.minOpenRad, lid.maxCloseRad, frac);
+      }
+      return;
+    }
 
     for (let i = 0; i < this.eyelids.length; i++) {
       const lid = this.eyelids[i];
       const frac = THREE.MathUtils.lerp(lid.restClosedFrac, 1, blinkT);
       lid.node.rotation.x = THREE.MathUtils.lerp(lid.minOpenRad, lid.maxCloseRad, frac);
     }
+
+    // Also drive natural Eye_Blink_L/R morph targets on external CC4/CC5/ARKit GLBs
+    applyAutoBlinkToExternalFace(this.charRoot, blinkT);
   }
 
   public getBoneCount(): number {
@@ -2570,46 +2599,125 @@ export class ProceduralRigController {
     return this.speechOwnerKey;
   }
 
+  public setVoiceOverride(frame: VoiceOverrideFrame | null) {
+    this.voiceOverride = frame;
+  }
+
   public updateSpeechAnimation(dt: number, applyHeadBob = true) {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.1);
-    const nowSec = typeof performance !== 'undefined' ? performance.now() / 1000 : Date.now() / 1000;
-    if (this.speechOwnerKey) {
-      SpeechVisemeBus.sample(this.speechOwnerKey, nowSec, this.speechVisemeFrame);
-    } else {
-      this.speechVisemeFrame.isSpeaking = false;
-      this.speechVisemeFrame.openAh = 0;
-      this.speechVisemeFrame.roundOo = 0;
-      this.speechVisemeFrame.wideEe = 0;
-      this.speechVisemeFrame.close = 0;
-      this.speechVisemeFrame.smile = 0;
-      this.speechVisemeFrame.snarl = 0;
-      this.speechVisemeFrame.energy = 0;
+    const vf = this.voiceOverride;
+    let pitchRad = 0;
+    let yawRad = 0;
+    let rollRad = 0;
+    let applyHeadRotation = false;
+
+    if (vf) {
+      const m = vf.mouth;
+      this.speechVisemeFrame.isSpeaking = vf.speaking || vf.face.smile > 0.01;
+      this.speechVisemeFrame.openAh = m.openAh;
+      this.speechVisemeFrame.roundOo = m.roundOo;
+      this.speechVisemeFrame.wideEe = m.wideEe;
+      this.speechVisemeFrame.close = m.close;
+      this.speechVisemeFrame.smile = Math.max(m.smile, vf.face.smile);
+      this.speechVisemeFrame.snarl = m.snarl;
+      this.speechVisemeFrame.teeth = m.teeth ?? 0;
+      this.speechVisemeFrame.pursed = m.pursed ?? 0;
+      this.speechVisemeFrame.upperTeeth = m.upperTeeth ?? 0;
+      this.speechVisemeFrame.lowerTeeth = m.lowerTeeth ?? 0;
+      this.speechVisemeFrame.upperTeethDepth = m.upperTeethDepth ?? 0;
+      this.speechVisemeFrame.lowerTeethDepth = m.lowerTeethDepth ?? 0;
+      this.speechVisemeFrame.upperTeethThickness = m.upperTeethThickness ?? 0;
+      this.speechVisemeFrame.lowerTeethThickness = m.lowerTeethThickness ?? 0;
+      this.speechVisemeFrame.tongueWidth = m.tongueWidth ?? 0;
+      this.speechVisemeFrame.tongueOut = m.tongueOut ?? 0;
+      this.speechVisemeFrame.tongueLift = m.tongueLift ?? 0;
+      this.speechVisemeFrame.tongueTip = m.tongueTip ?? 0;
+      this.speechVisemeFrame.energy = vf.speaking ? 1 : 0;
       this.speechVisemeFrame.headBob = 0;
       this.speechVisemeFrame.headTilt = 0;
+
+      if (this.mouthTargets) {
+        this.mouthTargets.forceDriveJawBone = vf.forceDriveJawBone ?? null;
+        this.mouthTargets.flipJawAxis = Boolean(vf.flipJawAxis);
+        applySpeechVisemeToMouth(this.mouthTargets, this.speechVisemeFrame, safeDt);
+      }
+      const autoOn = vf.autoBlink !== false;
+      const effectiveBlink = Math.max(
+        autoOn ? this.currentBlinkT : 0,
+        THREE.MathUtils.clamp(vf.blinkPulse ?? 0, 0, 1)
+      );
+      applyVoiceFace(this.charRoot, vf.face, {
+        autoBlinkT: effectiveBlink,
+        lookYaw: vf.lookYaw,
+        lookPitch: vf.lookPitch,
+      });
+      this.hadVoiceOverride = true;
+
+      pitchRad = vf.headPitch;
+      yawRad = vf.headYaw;
+      rollRad = vf.headRoll;
+      applyHeadRotation =
+        Math.abs(pitchRad) > 0.0005 || Math.abs(yawRad) > 0.0005 || Math.abs(rollRad) > 0.0005;
+    } else {
+      if (this.hadVoiceOverride) {
+        resetVoiceFace(this.charRoot);
+        this.hadVoiceOverride = false;
+        this.speechVisemeFrame.teeth = 0;
+        this.speechVisemeFrame.pursed = 0;
+        this.speechVisemeFrame.upperTeeth = 0;
+        this.speechVisemeFrame.lowerTeeth = 0;
+        this.speechVisemeFrame.upperTeethDepth = 0;
+        this.speechVisemeFrame.lowerTeethDepth = 0;
+        this.speechVisemeFrame.upperTeethThickness = 0;
+        this.speechVisemeFrame.lowerTeethThickness = 0;
+        this.speechVisemeFrame.tongueWidth = 0;
+        this.speechVisemeFrame.tongueOut = 0;
+        this.speechVisemeFrame.tongueLift = 0;
+        this.speechVisemeFrame.tongueTip = 0;
+      }
+
+      const nowSec = typeof performance !== 'undefined' ? performance.now() / 1000 : Date.now() / 1000;
+      if (this.speechOwnerKey) {
+        SpeechVisemeBus.sample(this.speechOwnerKey, nowSec, this.speechVisemeFrame);
+      } else {
+        this.speechVisemeFrame.isSpeaking = false;
+        this.speechVisemeFrame.openAh = 0;
+        this.speechVisemeFrame.roundOo = 0;
+        this.speechVisemeFrame.wideEe = 0;
+        this.speechVisemeFrame.close = 0;
+        this.speechVisemeFrame.smile = 0;
+        this.speechVisemeFrame.snarl = 0;
+        this.speechVisemeFrame.energy = 0;
+        this.speechVisemeFrame.headBob = 0;
+        this.speechVisemeFrame.headTilt = 0;
+      }
+
+      if (this.mouthTargets) {
+        applySpeechVisemeToMouth(this.mouthTargets, this.speechVisemeFrame, safeDt);
+      }
+
+      const tgtBob = this.speechVisemeFrame.isSpeaking ? this.speechVisemeFrame.headBob : 0;
+      const tgtTilt = this.speechVisemeFrame.isSpeaking ? this.speechVisemeFrame.headTilt : 0;
+      this.speechHeadBobSmooth = THREE.MathUtils.damp(this.speechHeadBobSmooth, tgtBob, 16, safeDt);
+      this.speechHeadTiltSmooth = THREE.MathUtils.damp(this.speechHeadTiltSmooth, tgtTilt, 11, safeDt);
+      if (!this.speechVisemeFrame.isSpeaking) {
+        if (Math.abs(this.speechHeadBobSmooth) < 1e-4) this.speechHeadBobSmooth = 0;
+        if (Math.abs(this.speechHeadTiltSmooth) < 1e-4) this.speechHeadTiltSmooth = 0;
+      }
+
+      if (
+        applyHeadBob &&
+        (Math.abs(this.speechHeadBobSmooth) >= 0.002 || Math.abs(this.speechHeadTiltSmooth) >= 0.002)
+      ) {
+        const headScale = THREE.MathUtils.clamp(this.settings.headMotion ?? 1, 0.2, 1.5);
+        pitchRad = this.speechHeadBobSmooth * 0.085 * headScale;
+        rollRad = this.speechHeadTiltSmooth * 0.072 * headScale;
+        yawRad = this.speechHeadTiltSmooth * 0.045 * headScale;
+        applyHeadRotation = true;
+      }
     }
 
-    if (this.mouthTargets) {
-      applySpeechVisemeToMouth(this.mouthTargets, this.speechVisemeFrame, safeDt);
-    }
-
-    const tgtBob = this.speechVisemeFrame.isSpeaking ? this.speechVisemeFrame.headBob : 0;
-    const tgtTilt = this.speechVisemeFrame.isSpeaking ? this.speechVisemeFrame.headTilt : 0;
-    this.speechHeadBobSmooth = THREE.MathUtils.damp(this.speechHeadBobSmooth, tgtBob, 16, safeDt);
-    this.speechHeadTiltSmooth = THREE.MathUtils.damp(this.speechHeadTiltSmooth, tgtTilt, 11, safeDt);
-    if (!this.speechVisemeFrame.isSpeaking) {
-      if (Math.abs(this.speechHeadBobSmooth) < 1e-4) this.speechHeadBobSmooth = 0;
-      if (Math.abs(this.speechHeadTiltSmooth) < 1e-4) this.speechHeadTiltSmooth = 0;
-    }
-
-    if (!applyHeadBob) return;
-    if (Math.abs(this.speechHeadBobSmooth) < 0.002 && Math.abs(this.speechHeadTiltSmooth) < 0.002) {
-      return;
-    }
-
-    const headScale = THREE.MathUtils.clamp(this.settings.headMotion ?? 1, 0.2, 1.5);
-    const pitchRad = this.speechHeadBobSmooth * 0.085 * headScale;
-    const rollRad = this.speechHeadTiltSmooth * 0.072 * headScale;
-    const yawRad = this.speechHeadTiltSmooth * 0.045 * headScale;
+    if (!applyHeadRotation) return;
 
     const neckName = this.settings.boneMap.neck;
     const headName = this.settings.boneMap.head;
@@ -3992,6 +4100,7 @@ export class ProceduralRigController {
         if (cap) restoreIfUnchanged(cap);
       }
       this.updateSculptedHandGrips(dt, slot);
+      this.updateEyelidBlinks(Math.min(0.08, Math.max(0, dt)));
       this.updateSpeechAnimation(dt, false);
       return;
     }
@@ -4041,6 +4150,7 @@ export class ProceduralRigController {
       cap.hasPostClipQuat = true;
     }
     this.updateSculptedHandGrips(dt, slot);
+    this.updateEyelidBlinks(Math.min(0.08, Math.max(0, dt)));
     this.updateSpeechAnimation(dt, false);
   }
 
@@ -4160,6 +4270,17 @@ export class ProceduralRigController {
   public resetActionTime() {
     this.slotElapsed = 0;
     this.attackElapsed = 0;
+  }
+
+  /**
+   * Holds the character's body calmly in rest pose while still animating Voice lip-sync,
+   * jaw/tongue bones, blinking, eyebrows, eye gaze, and Voice head nod/turn/tilt.
+   */
+  public updateVoiceOnly(dt: number) {
+    const rawClampedDt = Math.min(0.08, Math.max(0, dt));
+    this.resetToRestPose();
+    this.updateEyelidBlinks(rawClampedDt);
+    this.updateSpeechAnimation(rawClampedDt, true);
   }
 
   public update(dt: number, slot: CustomClipSlot, speed = 1) {

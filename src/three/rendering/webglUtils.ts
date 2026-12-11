@@ -684,15 +684,33 @@ export function sanitizeObjectMorphTargets(
 
     let keptIndices = activeIndices;
     if (maxLayers !== undefined && keptIndices.length > maxLayers) {
+      const nameByIdx = new Map<number, string>();
+      for (const m of sharedMeshes) {
+        if (!m.morphTargetDictionary) continue;
+        for (const [n, i] of Object.entries(m.morphTargetDictionary)) {
+          if (!nameByIdx.has(i)) nameByIdx.set(i, n.toLowerCase());
+        }
+      }
+      const tier1CoreFacialRe =
+        /(^jaw_?open$|^a\d+_jaw_?open$|^v_(open|explosive|dental_?lip|tight_?o|tight|wide|affricate|lip_?open)$|vrc\.v_|mouth_?(corner_?pull|corner_?depress|stretch_[lr]|funnel|lips_?purse|lips_?together|lips_?press|mouth_?press|upperlip_?raise|lowerlip_?depress|lowerlip_?bite|smile|frown|close|pucker|press|upper_?up|lower_?down)|^whistle$|eye_?blink|eye_?widen?|eye_?squint|brow_?(down|raise_?in|raise_?outer|lateral|inner_?up|outer_?up))/i;
+      const tier2SecondaryFacialRe =
+        /(tongue_?(out|in|up|down|tip_?up|tip_?down|wide|narrow|bend)|^v_tongue_|teeth_?(up|down|fwd|back)|eye_?(look|cheek_?raise|upperlid|lowerlid)|nose_?(wrinkle|sneer)|mouth_?(dimple|sharpcorner_?pull|corner_?up|corner_?down|corner_?wide|upperlip_?rollin|lowerlip_?roll_?out|lips_?tighten)|jaw_?open_?extreme)/i;
+      const tier3OtherFacialRe =
+        /(mouth|jaw|lip|tongue|teeth|viseme|^v_|smile|frown|sneer|blink|brow|eye|cheek|nose|snarl|pucker|funnel|stretch)/i;
       const scored = keptIndices.map((idx) => {
         let activeWeight = 0;
         for (const m of sharedMeshes) {
           const w = Math.abs(m.morphTargetInfluences?.[idx] ?? 0);
           if (w > activeWeight) activeWeight = w;
         }
+        const mName = nameByIdx.get(idx) ?? '';
+        let facialBonus = 0;
+        if (tier1CoreFacialRe.test(mName)) facialBonus = 3e6;
+        else if (tier2SecondaryFacialRe.test(mName)) facialBonus = 2e6;
+        else if (tier3OtherFacialRe.test(mName)) facialBonus = 1e6;
         return {
           idx,
-          score: (activeWeight > 1e-4 ? 1e9 : 0) + peakDeltas[idx],
+          score: (activeWeight > 1e-4 ? 1e9 : 0) + facialBonus + peakDeltas[idx],
         };
       });
       scored.sort((a, b) => b.score - a.score);

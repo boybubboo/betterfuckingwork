@@ -17,6 +17,18 @@ export interface SpeechVisemeFrame {
   close: number;
   smile: number;
   snarl: number;
+  teeth?: number;
+  pursed?: number;
+  upperTeeth?: number;
+  lowerTeeth?: number;
+  upperTeethDepth?: number;
+  lowerTeethDepth?: number;
+  upperTeethThickness?: number;
+  lowerTeethThickness?: number;
+  tongueWidth?: number;
+  tongueOut?: number;
+  tongueLift?: number;
+  tongueTip?: number;
   energy: number;
   headBob: number;
   headTilt: number;

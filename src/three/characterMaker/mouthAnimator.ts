@@ -54,8 +54,12 @@ interface ExternalBoneRigPart {
   restPos: THREE.Vector3;
   /** Character-space +X axis expressed in bone.parent local coordinates (positive angle opens jaw / drops tip). */
   openAxisParent: THREE.Vector3;
-  /** Character-space +Z axis expressed in bone.parent local coordinates (positive moves forward / out). */
+  /** Character-space +Z axis expressed in bone.parent local coordinates (unit vector). */
   forwardAxisParent: THREE.Vector3;
+  /** Scale-compensated character-space +Y (up) displacement vector in bone.parent local units for slider=1.0. */
+  upTravelParent: THREE.Vector3;
+  /** Scale-compensated character-space +Z (forward) displacement vector in bone.parent local units for slider=1.0. */
+  forwardTravelParent: THREE.Vector3;
 }
 
 export interface VoiceRigInspectionReport {
@@ -104,6 +108,8 @@ export interface MouthAnimTargets {
   fallbackJawBone: THREE.Bone | null;
   fallbackJawRestRotX: number;
   jawRig: ExternalBoneRigPart | null;
+  upperTeethBoneRig: ExternalBoneRigPart | null;
+  lowerTeethBoneRig: ExternalBoneRigPart | null;
   tongueBones: ExternalBoneRigPart[];
   /** Optional runtime override for external GLBs: null = auto (ON for CC_Base hybrid or bone-only rigs). */
   forceDriveJawBone: boolean | null;
@@ -129,6 +135,14 @@ export interface MouthAnimTargets {
   curTongueOut: number;
   curTongueLift: number;
   curTongueTip: number;
+  /** Direct raw GLB shape-key lookup across all non-native character meshes for exact custom viseme sculpting. */
+  directMorphIndexMap: Map<string, { mesh: THREE.Mesh; idx: number }[]>;
+  /** Smoothed current weights for sculpted morphOverrides (zero-pop transitions between visemes). */
+  curMorphOverrides: Map<string, number>;
+  /** Smoothed direct jaw bone drop amount (0..1) in Direct Morph mode. */
+  curJawDirect: number;
+  /** Smoothed 0..1 mix between auto-mapped channels (0) and direct sculpted morphs (1). */
+  curDirectMix: number;
   hasActiveTarget: boolean;
 }
 
@@ -144,10 +158,13 @@ const DEFAULT_METRICS: MouthMorphMetrics = {
 };
 
 const _tmpAxis = new THREE.Vector3();
+const _tmpAxisB = new THREE.Vector3();
 const _tmpQuatA = new THREE.Quaternion();
 const _tmpQuatB = new THREE.Quaternion();
 const _tmpQuatDelta = new THREE.Quaternion();
+const _tmpParentScale = new THREE.Vector3();
 const _charX = new THREE.Vector3(1, 0, 0);
+const _charY = new THREE.Vector3(0, 1, 0);
 const _charZ = new THREE.Vector3(0, 0, 1);
 
 function teethBoundY(obj: THREE.Object3D | null, edge: 'min' | 'max'): number {
@@ -439,9 +456,16 @@ function isTongueBoneName(name: string): boolean {
   return low.includes('tongue');
 }
 
+function isTeethBoneName(name: string): boolean {
+  const low = name.toLowerCase();
+  if (low.includes('end') || low.includes('nub') || low.includes('effector')) return false;
+  return low.includes('teeth') || low.includes('tooth');
+}
+
 function captureExternalBoneRigPart(
   bone: THREE.Bone,
-  charRoot: THREE.Object3D
+  charRoot: THREE.Object3D,
+  worldTravelMeters = 0.045
 ): ExternalBoneRigPart {
   if (!bone.userData._mouthAnimRestQuat) {
     bone.userData._mouthAnimRestQuat = bone.quaternion.clone();
@@ -454,14 +478,41 @@ function captureExternalBoneRigPart(
   charRoot.getWorldQuaternion(_tmpQuatA); // charRoot -> world
   if (bone.parent) {
     bone.parent.getWorldQuaternion(_tmpQuatB); // parent -> world
+    bone.parent.getWorldScale(_tmpParentScale);
     _tmpQuatB.invert().multiply(_tmpQuatA); // charRoot -> parent
   } else {
     _tmpQuatB.copy(_tmpQuatA);
+    _tmpParentScale.set(1, 1, 1);
   }
   const openAxisParent = _charX.clone().applyQuaternion(_tmpQuatB).normalize();
+  const upAxisParent = _charY.clone().applyQuaternion(_tmpQuatB).normalize();
   const forwardAxisParent = _charZ.clone().applyQuaternion(_tmpQuatB).normalize();
 
-  return { bone, restQuat, restPos, openAxisParent, forwardAxisParent };
+  // Scale-compensated translation step in bone.parent local coordinates so centimeter (0.01)
+  // and meter (1.0) FBX->GLB armatures move the exact same visible distance in world space.
+  const sx = Math.max(1e-4, Math.abs(_tmpParentScale.x));
+  const sy = Math.max(1e-4, Math.abs(_tmpParentScale.y));
+  const sz = Math.max(1e-4, Math.abs(_tmpParentScale.z));
+  const upTravelParent = new THREE.Vector3(
+    (upAxisParent.x * worldTravelMeters) / sx,
+    (upAxisParent.y * worldTravelMeters) / sy,
+    (upAxisParent.z * worldTravelMeters) / sz
+  );
+  const forwardTravelParent = new THREE.Vector3(
+    (forwardAxisParent.x * worldTravelMeters) / sx,
+    (forwardAxisParent.y * worldTravelMeters) / sy,
+    (forwardAxisParent.z * worldTravelMeters) / sz
+  );
+
+  return {
+    bone,
+    restQuat,
+    restPos,
+    openAxisParent,
+    forwardAxisParent,
+    upTravelParent,
+    forwardTravelParent,
+  };
 }
 
 /**
@@ -469,7 +520,7 @@ function captureExternalBoneRigPart(
  * 1. Sculpted 3D recessed mouth morph targets on `OrganicBodyMesh`
  * 2. External GLB blendshapes (CC4/CC5/iClone 8 ExPlus, ARKit 52, VRM/Visemes, including paired L/R targets)
  * 3. 3D `Mouth3DLowerTeeth`, `Mouth3DUpperTeeth`, and `Mouth3DTongue` inside `Mouth3DCavityContents`
- * 4. External jaw & tongue bones (`CC_Base_JawRoot`, `CC_Base_Tongue01–03`, generic `Jaw`)
+ * 4. External jaw, upper/lower teeth & tongue bones (`CC_Base_JawRoot`, `CC_Base_Teeth01/02`, `CC_Base_Tongue01–03`, generic `Jaw`)
  * 5. Legacy flat `CharOpenMouth` / `CharMouth` fallback
  */
 export function collectMouthAnimTargets(
@@ -484,6 +535,7 @@ export function collectMouthAnimTargets(
   let fallbackFlatMouth: THREE.Object3D | null = null;
   let fallbackJawBone: THREE.Bone | null = null;
   const detectedTongueBones: THREE.Bone[] = [];
+  const detectedTeethBones: THREE.Bone[] = [];
   let metrics: MouthMorphMetrics = { ...DEFAULT_METRICS };
 
   root.traverse((obj) => {
@@ -503,6 +555,8 @@ export function collectMouthAnimTargets(
       const bone = obj as THREE.Bone;
       if (!fallbackJawBone && isJawBoneName(bone.name)) {
         fallbackJawBone = bone;
+      } else if (isTeethBoneName(bone.name)) {
+        detectedTeethBones.push(bone);
       } else if (isTongueBoneName(bone.name)) {
         detectedTongueBones.push(bone);
       }
@@ -519,6 +573,29 @@ export function collectMouthAnimTargets(
 
   // Sort external tongue bones so root comes first and tip comes last (e.g. Tongue01 -> Tongue02 -> Tongue03)
   detectedTongueBones.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+  // Identify upper vs lower teeth bones (CC_Base_Teeth01 = Upper, CC_Base_Teeth02 = Lower; fallback by world Y)
+  let upperTeethBone: THREE.Bone | null = null;
+  let lowerTeethBone: THREE.Bone | null = null;
+  for (const tb of detectedTeethBones) {
+    const low = tb.name.toLowerCase();
+    if (!upperTeethBone && /(upper|top|teeth0?1|tooth0?1|teeth_?u\b|tooth_?u\b)/.test(low)) {
+      upperTeethBone = tb;
+    } else if (!lowerTeethBone && /(lower|bottom|teeth0?2|tooth0?2|teeth_?d\b|tooth_?d\b)/.test(low)) {
+      lowerTeethBone = tb;
+    }
+  }
+  if ((!upperTeethBone || !lowerTeethBone) && detectedTeethBones.length > 0) {
+    charRoot.updateWorldMatrix(true, true);
+    const remaining = detectedTeethBones.filter((b) => b !== upperTeethBone && b !== lowerTeethBone);
+    remaining.sort((a, b) => {
+      a.getWorldPosition(_tmpAxis);
+      b.getWorldPosition(_tmpAxisB);
+      return _tmpAxisB.y - _tmpAxis.y; // higher world Y first -> upper teeth
+    });
+    if (!upperTeethBone && remaining.length > 0) upperTeethBone = remaining.shift()!;
+    if (!lowerTeethBone && remaining.length > 0) lowerTeethBone = remaining.shift()!;
+  }
 
   // Ensure 3D teeth & tongue meshes always have the 6 lip-sync morph targets (even on pre-exported GLBs)
   const ensurePartMorphs = (obj: THREE.Object3D | null, kind: 'upperTeeth' | 'lowerTeeth' | 'tongue') => {
@@ -541,6 +618,7 @@ export function collectMouthAnimTargets(
 
   let hasNativeMouth = false;
   let hasExternalJawOpenMorph = false;
+  const directMorphIndexMap = new Map<string, { mesh: THREE.Mesh; idx: number }[]>();
 
   for (let i = 0; i < candidateMeshes.length; i++) {
     const mesh = candidateMeshes[i];
@@ -560,6 +638,17 @@ export function collectMouthAnimTargets(
       };
       const hasNative = MOUTH_MORPH_TARGET_NAMES.some((n) => indices[n] >= 0);
       if (hasNative) hasNativeMouth = true;
+
+      if (!hasNative) {
+        for (const [rawName, idx] of Object.entries(dict)) {
+          let list = directMorphIndexMap.get(rawName);
+          if (!list) {
+            list = [];
+            directMorphIndexMap.set(rawName, list);
+          }
+          list.push({ mesh, idx });
+        }
+      }
 
       const ext = hasNative ? createEmptyExternalChannels() : classifyExternalMouthMorphs(dict);
       if (ext.open.length > 0) hasExternalJawOpenMorph = true;
@@ -604,9 +693,21 @@ export function collectMouthAnimTargets(
   const flatRest = captureRest(fallbackFlatMouth);
   const jawRest = captureRest(fallbackJawBone);
 
-  const jawRig = fallbackJawBone ? captureExternalBoneRigPart(fallbackJawBone, charRoot) : null;
+  const charHeight = (() => {
+    const box = new THREE.Box3().setFromObject(charRoot);
+    const h = box.isEmpty() ? 1.8 : box.getSize(_tmpAxis).y;
+    return THREE.MathUtils.clamp(h, 0.3, 6.0);
+  })();
+  const teethWorldTravel = charHeight * 0.03; // ~5.4cm on a 1.8m character (full up/down & fwd/back range)
+  const tongueWorldTravel = charHeight * 0.022;
+
+  const jawRig = fallbackJawBone ? captureExternalBoneRigPart(fallbackJawBone, charRoot, teethWorldTravel) : null;
+  const upperTeethBoneRig =
+    !upperTeeth && upperTeethBone ? captureExternalBoneRigPart(upperTeethBone, charRoot, teethWorldTravel) : null;
+  const lowerTeethBoneRig =
+    !lowerTeeth && lowerTeethBone ? captureExternalBoneRigPart(lowerTeethBone, charRoot, teethWorldTravel) : null;
   const tongueBones = !tongue
-    ? detectedTongueBones.map((b) => captureExternalBoneRigPart(b, charRoot))
+    ? detectedTongueBones.map((b) => captureExternalBoneRigPart(b, charRoot, tongueWorldTravel))
     : [];
 
   // Reallusion CC4/CC5 rigs (CC_Base_JawRoot) rely on jaw bone rotation alongside Jaw_Open / V_Open morphs
@@ -618,8 +719,11 @@ export function collectMouthAnimTargets(
 
   const hasActiveTarget =
     morphBindings.length > 0 ||
+    directMorphIndexMap.size > 0 ||
     upperTeeth !== null ||
     lowerTeeth !== null ||
+    upperTeethBoneRig !== null ||
+    lowerTeethBoneRig !== null ||
     tongue !== null ||
     fallbackFlatMouth !== null ||
     fallbackJawBone !== null ||
@@ -646,6 +750,8 @@ export function collectMouthAnimTargets(
     fallbackJawBone,
     fallbackJawRestRotX: jawRest.rotX,
     jawRig,
+    upperTeethBoneRig,
+    lowerTeethBoneRig,
     tongueBones,
     forceDriveJawBone: null,
     flipJawAxis: false,
@@ -669,6 +775,10 @@ export function collectMouthAnimTargets(
     curTongueOut: 0,
     curTongueLift: 0,
     curTongueTip: 0,
+    directMorphIndexMap,
+    curMorphOverrides: new Map(),
+    curJawDirect: 0,
+    curDirectMix: 0,
     hasActiveTarget,
   };
 }
@@ -760,6 +870,39 @@ export function applySpeechVisemeToMouth(
     if (Math.abs(targets.curTongueTip) < 1e-4) targets.curTongueTip = 0;
   }
 
+  const tgtDirectMix = frame.isSpeaking && frame.useDirectMorphs ? 1 : 0;
+  targets.curDirectMix = THREE.MathUtils.damp(targets.curDirectMix, tgtDirectMix, 55, safeDt);
+  if (targets.curDirectMix < 1e-4) targets.curDirectMix = 0;
+  else if (targets.curDirectMix > 0.9999) targets.curDirectMix = 1;
+
+  const tgtJawDirect =
+    frame.isSpeaking && typeof frame.jawBoneAmount === 'number'
+      ? THREE.MathUtils.clamp(frame.jawBoneAmount, 0, 1.35)
+      : 0;
+  targets.curJawDirect = THREE.MathUtils.damp(
+    targets.curJawDirect,
+    tgtJawDirect,
+    dampRate(targets.curJawDirect, tgtJawDirect),
+    safeDt
+  );
+  if (targets.curJawDirect < 1e-4) targets.curJawDirect = 0;
+
+  const extIntensity = THREE.MathUtils.clamp(frame.mouthIntensity ?? 1, 0.15, 1.5);
+  const autoScale = (1 - targets.curDirectMix) * extIntensity;
+
+  // Clear previously-active direct override indices before writing auto channels so dragging sliders down
+  // or crossfading Direct <-> Auto never leaves stale non-ext morph weights on the mesh.
+  if (!targets.hasNativeMouth && targets.curMorphOverrides.size > 0) {
+    targets.curMorphOverrides.forEach((_val, key) => {
+      const bindings = targets.directMorphIndexMap.get(key);
+      if (!bindings) return;
+      for (let bIdx = 0; bIdx < bindings.length; bIdx++) {
+        const { mesh, idx } = bindings[bIdx];
+        if (mesh.morphTargetInfluences) mesh.morphTargetInfluences[idx] = 0;
+      }
+    });
+  }
+
   // 1. Update GPU morph target influences on OrganicBodyMesh, Mouth3DTongue, or external CC5/ARKit/VRM meshes
   for (let i = 0; i < targets.morphBindings.length; i++) {
     const b = targets.morphBindings[i];
@@ -782,6 +925,7 @@ export function applySpeechVisemeToMouth(
     }
 
     // External GLB blendshapes (CC4/CC5 ExpressionSet 6, ARKit 52, VRM)
+    // Scaled by autoScale = (1 - curDirectMix) * mouthIntensity so Direct Morph sculpts never fight auto presets.
     const ext = b.ext;
     const rawOpenVal =
       targets.curOpenAh * 0.92 +
@@ -790,79 +934,115 @@ export function applySpeechVisemeToMouth(
       targets.curTeeth * 0.25 -
       targets.curClose * 0.65;
     if (ext.open.length > 0) {
-      setAllMorphIndices(inf, ext.open, Math.min(1, rawOpenVal));
+      setAllMorphIndices(inf, ext.open, Math.min(1, rawOpenVal) * autoScale);
     }
     if (ext.openExtreme.length > 0) {
-      setAllMorphIndices(inf, ext.openExtreme, Math.max(0, (rawOpenVal - 0.85) * 1.4));
+      setAllMorphIndices(inf, ext.openExtreme, Math.max(0, (rawOpenVal - 0.85) * 1.4) * autoScale);
     }
     if (ext.close.length > 0) {
-      setAllMorphIndices(inf, ext.close, targets.curClose);
+      setAllMorphIndices(inf, ext.close, targets.curClose * autoScale);
     }
     if (ext.round.length > 0) {
-      setAllMorphIndices(inf, ext.round, targets.curRoundOo * (1 - targets.curPursed * 0.35));
+      setAllMorphIndices(inf, ext.round, targets.curRoundOo * (1 - targets.curPursed * 0.35) * autoScale);
     }
     if (ext.pucker.length > 0) {
-      setAllMorphIndices(inf, ext.pucker, Math.max(targets.curPursed, targets.curRoundOo * 0.6));
+      setAllMorphIndices(inf, ext.pucker, Math.max(targets.curPursed, targets.curRoundOo * 0.6) * autoScale);
     }
     if (ext.wide.length > 0) {
-      setAllMorphIndices(inf, ext.wide, targets.curWideEe);
+      setAllMorphIndices(inf, ext.wide, targets.curWideEe * autoScale);
     }
     if (ext.smile.length > 0) {
-      setAllMorphIndices(inf, ext.smile, targets.curSmile);
+      setAllMorphIndices(inf, ext.smile, targets.curSmile * autoScale);
     }
     if (ext.snarlUp.length > 0) {
-      setAllMorphIndices(inf, ext.snarlUp, Math.max(0, targets.curSnarl) + targets.curTeeth * 0.35);
+      setAllMorphIndices(inf, ext.snarlUp, (Math.max(0, targets.curSnarl) + targets.curTeeth * 0.35) * autoScale);
     }
     if (ext.snarlDown.length > 0) {
-      setAllMorphIndices(inf, ext.snarlDown, Math.max(0, -targets.curSnarl));
+      setAllMorphIndices(inf, ext.snarlDown, Math.max(0, -targets.curSnarl) * autoScale);
     }
     if (ext.lowerDrop.length > 0) {
-      setAllMorphIndices(inf, ext.lowerDrop, targets.curTeeth * 0.45 + targets.curOpenAh * 0.18);
+      setAllMorphIndices(inf, ext.lowerDrop, (targets.curTeeth * 0.45 + targets.curOpenAh * 0.18) * autoScale);
     }
     if (ext.dental.length > 0) {
-      setAllMorphIndices(inf, ext.dental, targets.curTeeth * 0.85);
+      setAllMorphIndices(inf, ext.dental, targets.curTeeth * 0.85 * autoScale);
     }
     if (ext.tongueOut.length > 0) {
-      setAllMorphIndices(inf, ext.tongueOut, Math.max(0, targets.curTongueOut));
+      setAllMorphIndices(inf, ext.tongueOut, Math.max(0, targets.curTongueOut) * autoScale);
     }
     if (ext.tongueIn.length > 0) {
-      setAllMorphIndices(inf, ext.tongueIn, Math.max(0, -targets.curTongueOut));
+      setAllMorphIndices(inf, ext.tongueIn, Math.max(0, -targets.curTongueOut) * autoScale);
     }
     if (ext.tongueUp.length > 0) {
       setAllMorphIndices(
         inf,
         ext.tongueUp,
-        Math.max(0, targets.curTongueLift + (ext.tongueTipUp.length === 0 ? targets.curTongueTip * 0.65 : 0))
+        Math.max(0, targets.curTongueLift + (ext.tongueTipUp.length === 0 ? targets.curTongueTip * 0.65 : 0)) * autoScale
       );
     }
     if (ext.tongueDown.length > 0) {
       setAllMorphIndices(
         inf,
         ext.tongueDown,
-        Math.max(0, -targets.curTongueLift + (ext.tongueTipDown.length === 0 ? -targets.curTongueTip * 0.65 : 0))
+        Math.max(0, -targets.curTongueLift + (ext.tongueTipDown.length === 0 ? -targets.curTongueTip * 0.65 : 0)) * autoScale
       );
     }
     if (ext.tongueTipUp.length > 0) {
-      setAllMorphIndices(inf, ext.tongueTipUp, Math.max(0, targets.curTongueTip));
+      setAllMorphIndices(inf, ext.tongueTipUp, Math.max(0, targets.curTongueTip) * autoScale);
     }
     if (ext.tongueTipDown.length > 0) {
-      setAllMorphIndices(inf, ext.tongueTipDown, Math.max(0, -targets.curTongueTip));
+      setAllMorphIndices(inf, ext.tongueTipDown, Math.max(0, -targets.curTongueTip) * autoScale);
     }
     if (ext.tongueWide.length > 0) {
-      setAllMorphIndices(inf, ext.tongueWide, Math.max(0, targets.curTongueWidth));
+      setAllMorphIndices(inf, ext.tongueWide, Math.max(0, targets.curTongueWidth) * autoScale);
     }
     if (ext.tongueNarrow.length > 0) {
-      setAllMorphIndices(inf, ext.tongueNarrow, Math.max(0, -targets.curTongueWidth));
+      setAllMorphIndices(inf, ext.tongueNarrow, Math.max(0, -targets.curTongueWidth) * autoScale);
     }
     // CC5 Teeth offset morphs (Teeth_Up/Down/Fwd/Back_U & _D)
-    if (ext.teethDownU.length > 0) setAllMorphIndices(inf, ext.teethDownU, Math.max(0, targets.curUpperTeeth));
-    if (ext.teethUpU.length > 0) setAllMorphIndices(inf, ext.teethUpU, Math.max(0, -targets.curUpperTeeth));
-    if (ext.teethFwdU.length > 0) setAllMorphIndices(inf, ext.teethFwdU, Math.max(0, targets.curUpperTeethDepth));
-    if (ext.teethBackU.length > 0) setAllMorphIndices(inf, ext.teethBackU, Math.max(0, -targets.curUpperTeethDepth));
-    if (ext.teethUpD.length > 0) setAllMorphIndices(inf, ext.teethUpD, Math.max(0, targets.curLowerTeeth));
-    if (ext.teethDownD.length > 0) setAllMorphIndices(inf, ext.teethDownD, Math.max(0, -targets.curLowerTeeth));
-    if (ext.teethFwdD.length > 0) setAllMorphIndices(inf, ext.teethFwdD, Math.max(0, targets.curLowerTeethDepth));
-    if (ext.teethBackD.length > 0) setAllMorphIndices(inf, ext.teethBackD, Math.max(0, -targets.curLowerTeethDepth));
+    if (ext.teethDownU.length > 0) setAllMorphIndices(inf, ext.teethDownU, Math.max(0, targets.curUpperTeeth) * autoScale);
+    if (ext.teethUpU.length > 0) setAllMorphIndices(inf, ext.teethUpU, Math.max(0, -targets.curUpperTeeth) * autoScale);
+    if (ext.teethFwdU.length > 0) setAllMorphIndices(inf, ext.teethFwdU, Math.max(0, targets.curUpperTeethDepth) * autoScale);
+    if (ext.teethBackU.length > 0) setAllMorphIndices(inf, ext.teethBackU, Math.max(0, -targets.curUpperTeethDepth) * autoScale);
+    if (ext.teethUpD.length > 0) setAllMorphIndices(inf, ext.teethUpD, Math.max(0, targets.curLowerTeeth) * autoScale);
+    if (ext.teethDownD.length > 0) setAllMorphIndices(inf, ext.teethDownD, Math.max(0, -targets.curLowerTeeth) * autoScale);
+    if (ext.teethFwdD.length > 0) setAllMorphIndices(inf, ext.teethFwdD, Math.max(0, targets.curLowerTeethDepth) * autoScale);
+    if (ext.teethBackD.length > 0) setAllMorphIndices(inf, ext.teethBackD, Math.max(0, -targets.curLowerTeethDepth) * autoScale);
+  }
+
+  // 1b. Apply smooth direct native GLB shape-key overrides (e.g. artist-sculpted CC5/ARKit visemes)
+  if (!targets.hasNativeMouth && targets.directMorphIndexMap.size > 0) {
+    const incoming = frame.isSpeaking ? frame.morphOverrides : undefined;
+    if (incoming) {
+      for (const key in incoming) {
+        if (!targets.curMorphOverrides.has(key) && targets.directMorphIndexMap.has(key)) {
+          targets.curMorphOverrides.set(key, 0);
+        }
+      }
+    }
+    if (targets.curMorphOverrides.size > 0) {
+      targets.curMorphOverrides.forEach((curVal, key) => {
+        const rawTgt = incoming && typeof incoming[key] === 'number' ? incoming[key] : 0;
+        const tgtVal = THREE.MathUtils.clamp(rawTgt, 0, 1.35);
+        let nextVal = THREE.MathUtils.damp(curVal, tgtVal, dampRate(curVal, tgtVal), safeDt);
+        if (tgtVal === 0 && nextVal < 1e-4) nextVal = 0;
+
+        const bindings = targets.directMorphIndexMap.get(key);
+        if (bindings) {
+          for (let bIdx = 0; bIdx < bindings.length; bIdx++) {
+            const { mesh, idx } = bindings[bIdx];
+            const inf = mesh.morphTargetInfluences;
+            if (!inf) continue;
+            inf[idx] = Math.min(1.35, inf[idx] + nextVal);
+          }
+        }
+
+        if (nextVal === 0 && tgtVal === 0) {
+          targets.curMorphOverrides.delete(key);
+        } else {
+          targets.curMorphOverrides.set(key, nextVal);
+        }
+      });
+    }
   }
 
   // 2. Synchronize sculpted 3D upper teeth, lower teeth & tongue rigid baseline inside Mouth3DCavityContents
@@ -967,7 +1147,7 @@ export function applySpeechVisemeToMouth(
   // 4. External Jaw bone (CC_Base_JawRoot, generic Jaw) — uses character-space hinge axis
   // Auto-drives when no jawOpen blendshape exists OR on CC_Base hybrid rigs (where Jaw_Open requires CC_Base_JawRoot
   // rotation to drop the chin, lower teeth, and tongue). Explicit forceDriveJawBone boolean overrides auto mode.
-  const autoDriveJaw = !targets.hasExternalJawOpenMorph || targets.isCCBaseHybrid;
+  const autoDriveJaw = !targets.hasExternalJawOpenMorph || targets.isCCBaseHybrid || targets.curJawDirect > 1e-4;
   const shouldDriveJaw =
     targets.jawRig !== null &&
     !targets.hasNativeMouth &&
@@ -976,15 +1156,18 @@ export function applySpeechVisemeToMouth(
     const dir = targets.flipJawAxis ? -1 : 1;
     // CC_Base_JawRoot uses ~22–28 deg (0.38–0.48 rad) for Jaw_Open; scale cleanly with vowel/consonant energy
     const jawScale = targets.isCCBaseHybrid ? 0.95 : targets.hasExternalJawOpenMorph ? 0.55 : 1.0;
-    const jawAngle =
+    const autoJawAngle =
       dir *
       jawScale *
+      extIntensity *
       (targets.curOpenAh * 0.36 +
         targets.curRoundOo * 0.16 +
         targets.curWideEe * 0.1 +
         targets.curTeeth * 0.1 +
         Math.max(0, targets.curSnarl) * 0.06) *
       (1 - targets.curClose * 0.92);
+    const directJawAngle = dir * targets.curJawDirect * 0.45;
+    const jawAngle = THREE.MathUtils.lerp(autoJawAngle, directJawAngle, targets.curDirectMix);
     _tmpQuatDelta.setFromAxisAngle(targets.jawRig.openAxisParent, jawAngle);
     targets.jawRig.bone.quaternion.copy(_tmpQuatDelta).multiply(targets.jawRig.restQuat);
   } else if (targets.jawRig && !targets.hasNativeMouth) {
@@ -992,14 +1175,34 @@ export function applySpeechVisemeToMouth(
     targets.jawRig.bone.quaternion.copy(targets.jawRig.restQuat);
   }
 
-  // 5. External Tongue bones (CC_Base_Tongue01..03)
+  // 5. External Upper & Lower Teeth bones (CC_Base_Teeth01 = Upper, CC_Base_Teeth02 = Lower)
+  // Always active in both Simple Sliders and Character Morphs sculpt mode so top & bottom teeth
+  // can be independently shifted up/down and forward/back per viseme.
+  if (targets.upperTeethBoneRig) {
+    const uRig = targets.upperTeethBoneRig;
+    // upperTeeth: -1 = up (tucked/hidden), +1 = down (dropped)
+    // upperTeethDepth: -1 = back, +1 = forward
+    _tmpAxis.copy(uRig.upTravelParent).multiplyScalar(-targets.curUpperTeeth);
+    _tmpAxisB.copy(uRig.forwardTravelParent).multiplyScalar(targets.curUpperTeethDepth);
+    uRig.bone.position.copy(uRig.restPos).add(_tmpAxis).add(_tmpAxisB);
+  }
+  if (targets.lowerTeethBoneRig) {
+    const lRig = targets.lowerTeethBoneRig;
+    // lowerTeeth: -1 = down (tucked/hidden), +1 = up (raised)
+    // lowerTeethDepth: -1 = back, +1 = forward
+    _tmpAxis.copy(lRig.upTravelParent).multiplyScalar(targets.curLowerTeeth);
+    _tmpAxisB.copy(lRig.forwardTravelParent).multiplyScalar(targets.curLowerTeethDepth);
+    lRig.bone.position.copy(lRig.restPos).add(_tmpAxis).add(_tmpAxisB);
+  }
+
+  // 6. External Tongue bones (CC_Base_Tongue01..03)
   if (targets.tongueBones.length > 0 && !targets.tongue) {
     const dir = targets.flipJawAxis ? -1 : 1;
     const rootBone = targets.tongueBones[0];
     const liftAngle = dir * (-targets.curTongueLift * 0.32 + targets.curOpenAh * 0.06);
     _tmpQuatDelta.setFromAxisAngle(rootBone.openAxisParent, liftAngle);
     rootBone.bone.quaternion.copy(_tmpQuatDelta).multiply(rootBone.restQuat);
-    _tmpAxis.copy(rootBone.forwardAxisParent).multiplyScalar(targets.curTongueOut * 0.018);
+    _tmpAxis.copy(rootBone.forwardTravelParent).multiplyScalar(targets.curTongueOut);
     rootBone.bone.position.copy(rootBone.restPos).add(_tmpAxis);
 
     if (targets.tongueBones.length > 1) {

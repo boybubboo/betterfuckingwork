@@ -5,6 +5,8 @@ import {
   Check,
   ClipboardPaste,
   Copy,
+  Download,
+  Link2,
   Mic,
   Pause,
   Play,
@@ -12,9 +14,12 @@ import {
   RotateCcw,
   ScanSearch,
   Scissors,
+  Search,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
+  Unlink2,
   Upload,
   Wand2,
   X,
@@ -42,13 +47,16 @@ import {
   findVoicedSpans,
   chipsForWord,
   getPhoneme,
+  loadCharacterMouthIntensity,
   loadSavedLibrary,
   makeId,
   makeWord,
   phonemeWeight,
   resolveMouthAt,
+  saveCharacterMouthIntensity,
   saveLibraryAsDefault,
   sampleKeys,
+  seedDirectMorphsFromAutoShape,
   type DialogueWord,
   type DirectorKey,
   type FaceParams,
@@ -129,6 +137,92 @@ const Slider: React.FC<{
   </label>
 );
 
+type MorphFilterTab = 'mouth' | 'lips' | 'jaw' | 'viseme' | 'tongueTeeth' | 'active' | 'all';
+
+interface DirectMorphSliderItem {
+  id: string;
+  label: string;
+  keys: string[];
+  category: 'lips' | 'jaw' | 'viseme' | 'tongueTeeth' | 'other';
+  isPaired: boolean;
+}
+
+function classifyMorphCategory(rawName: string): DirectMorphSliderItem['category'] {
+  const low = rawName.toLowerCase();
+  if (/^(?:v_|viseme_|vrc\.v_|phoneme_)/i.test(low)) return 'viseme';
+  if (/(?:tongue|teeth|tooth)/i.test(low)) return 'tongueTeeth';
+  if (/(?:^|_)jaw(?:_|$)|^jaw|chin/i.test(low)) return 'jaw';
+  if (/(?:mouth|lip|smile|frown|pucker|funnel|purse|sneer|dimple|press|stretch|shrug|roll|suck|open|close)/i.test(low)) {
+    return 'lips';
+  }
+  return 'other';
+}
+
+function humanizeMorphName(raw: string): string {
+  return raw
+    .replace(/^(?:A\d{2}_|CC_Base_|Std_|V_)/i, (m) => (m.toLowerCase() === 'v_' ? 'Viseme: ' : ''))
+    .replace(/_/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getSymmetryBaseKey(rawName: string): string | null {
+  // Matches CC5 suffixes (_L/_R, _UL/_UR, _DL/_DR) and ARKit (Left/Right)
+  if (/_UL$/i.test(rawName)) return rawName.replace(/_UL$/i, '_U__PAIR__');
+  if (/_UR$/i.test(rawName)) return rawName.replace(/_UR$/i, '_U__PAIR__');
+  if (/_DL$/i.test(rawName)) return rawName.replace(/_DL$/i, '_D__PAIR__');
+  if (/_DR$/i.test(rawName)) return rawName.replace(/_DR$/i, '_D__PAIR__');
+  if (/_L$/i.test(rawName)) return rawName.replace(/_L$/i, '__PAIR__');
+  if (/_R$/i.test(rawName)) return rawName.replace(/_R$/i, '__PAIR__');
+  if (/Left$/i.test(rawName)) return rawName.replace(/Left$/i, '__PAIR__');
+  if (/Right$/i.test(rawName)) return rawName.replace(/Right$/i, '__PAIR__');
+  return null;
+}
+
+function buildDirectMorphSliders(allMorphNames: string[], linkSymmetry: boolean): DirectMorphSliderItem[] {
+  if (!linkSymmetry) {
+    return allMorphNames.map((name) => ({
+      id: name,
+      label: humanizeMorphName(name),
+      keys: [name],
+      category: classifyMorphCategory(name),
+      isPaired: false,
+    }));
+  }
+
+  const out: DirectMorphSliderItem[] = [];
+  const pairIndex = new Map<string, number>();
+
+  for (const name of allMorphNames) {
+    const base = getSymmetryBaseKey(name);
+    if (base) {
+      const existingIdx = pairIndex.get(base);
+      if (existingIdx !== undefined) {
+        const item = out[existingIdx];
+        item.keys.push(name);
+        item.isPaired = true;
+        item.label = humanizeMorphName(
+          base
+            .replace('_U__PAIR__', ' Upper')
+            .replace('_D__PAIR__', ' Lower')
+            .replace('__PAIR__', '')
+        );
+        continue;
+      }
+      pairIndex.set(base, out.length);
+    }
+    out.push({
+      id: name,
+      label: humanizeMorphName(name),
+      keys: [name],
+      category: classifyMorphCategory(name),
+      isPaired: false,
+    });
+  }
+  return out;
+}
+
 export interface VoiceLipSyncStageProps {
   store: MakerStore;
   initialActorId?: string;
@@ -165,12 +259,24 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   const [strippingAnims, setStrippingAnims] = useState(false);
   const manualBlinkStartRef = useRef<number>(-1);
   const [copiedReport, setCopiedReport] = useState(false);
+  const isExternalActor = Boolean(actor && actor.target.kind === 'customAsset');
+  const [mouthIntensity, setMouthIntensity] = useState<number>(() =>
+    loadCharacterMouthIntensity(actor?.id, actor?.label, isExternalActor)
+  );
+  const [sculptTab, setSculptTab] = useState<'character' | 'simple'>('character');
+  const [morphFilter, setMorphFilter] = useState<MorphFilterTab>('mouth');
+  const [morphSearch, setMorphSearch] = useState('');
+  const [linkSymmetry, setLinkSymmetry] = useState(true);
+  const visemeImportRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     setRuntime(null);
     setRigReport(null);
     setForceDriveJawBone(null);
     setFlipJawAxis(false);
-  }, [actor?.id]);
+    setLibrary(loadSavedLibrary(actor?.id, actor?.label));
+    setMouthIntensity(loadCharacterMouthIntensity(actor?.id, actor?.label, Boolean(actor && actor.target.kind === 'customAsset')));
+  }, [actor?.id, actor?.label, actor?.target.kind]);
 
   const embeddedClipNames = asset?.animationClips ?? [];
   const voiceRigSettings = useMemo<CustomRigSettings>(() => {
@@ -237,11 +343,19 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
 
   const selWord = words.find((w) => w.id === selWordId) ?? null;
   const selChip = selWord?.chips.find((c) => c.id === selChipId) ?? selWord?.chips[0] ?? null;
-  const [library, setLibrary] = useState<Phoneme[]>(() => loadSavedLibrary());
+  const [library, setLibrary] = useState<Phoneme[]>(() => loadSavedLibrary(actor?.id, actor?.label));
   const [activePhonemeId, setActivePhonemeId] = useState('rest');
   const [libMsg, setLibMsg] = useState('');
   const activePhoneme = library.find((p) => p.id === activePhonemeId) ?? library[0];
   const selShape: MouthShape = activePhoneme?.shape ?? NEUTRAL_MOUTH;
+
+  const hasExternalMorphs = Boolean(
+    rigReport && rigReport.mode !== 'characterMaker' && (rigReport.allMorphNames.length > 0 || rigReport.jawBoneName)
+  );
+  const directMorphSliders = useMemo(
+    () => buildDirectMorphSliders(rigReport?.allMorphNames ?? [], linkSymmetry),
+    [rigReport?.allMorphNames, linkSymmetry]
+  );
 
   const frameRef = useRef<VoiceOverrideFrame | null>(null);
   const captureLivePoseRef = useRef<null>(null);
@@ -258,6 +372,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     autoBlink,
     forceDriveJawBone,
     flipJawAxis,
+    mouthIntensity,
   });
   live.current = {
     words,
@@ -272,6 +387,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     autoBlink,
     forceDriveJawBone,
     flipJawAxis,
+    mouthIntensity,
   };
 
   const pcmRef = useRef<{ data: Float32Array; rate: number } | null>(null);
@@ -487,6 +603,7 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
         blinkPulse,
         forceDriveJawBone: L.forceDriveJawBone,
         flipJawAxis: L.flipJawAxis,
+        mouthIntensity: L.mouthIntensity,
       };
       raf = requestAnimationFrame(tick);
     };
@@ -815,7 +932,136 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   };
 
   const setLibShape = (key: keyof MouthShape, v: number) =>
-    setLibrary((lib) => lib.map((p) => (p.id === activePhonemeId ? { ...p, shape: { ...p.shape, [key]: v } } : p)));
+    setLibrary((lib) =>
+      lib.map((p) =>
+        p.id === activePhonemeId
+          ? { ...p, shape: { ...p.shape, [key]: v, useDirectMorphs: false } }
+          : p
+      )
+    );
+
+  const setDirectMorphKeys = (keysToSet: string[], v: number) => {
+    const clean = Math.round(Math.max(0, Math.min(1.25, v)) * 100) / 100;
+    setLibrary((lib) =>
+      lib.map((p) => {
+        if (p.id !== activePhonemeId) return p;
+        const nextOverrides: Record<string, number> = { ...(p.shape.morphOverrides ?? {}) };
+        for (const k of keysToSet) {
+          if (clean <= 0.005) delete nextOverrides[k];
+          else nextOverrides[k] = clean;
+        }
+        return {
+          ...p,
+          shape: {
+            ...p.shape,
+            useDirectMorphs: true,
+            morphOverrides: nextOverrides,
+          },
+        };
+      })
+    );
+  };
+
+  const setDirectJawAmount = (v: number) => {
+    const clean = Math.round(Math.max(0, Math.min(1.25, v)) * 100) / 100;
+    setLibrary((lib) =>
+      lib.map((p) =>
+        p.id === activePhonemeId
+          ? {
+              ...p,
+              shape: {
+                ...p.shape,
+                useDirectMorphs: true,
+                jawBoneAmount: clean,
+                morphOverrides: p.shape.morphOverrides ?? {},
+              },
+            }
+          : p
+      )
+    );
+  };
+
+  const setTeethBoneSlider = (
+    key: 'upperTeeth' | 'upperTeethDepth' | 'lowerTeeth' | 'lowerTeethDepth',
+    v: number
+  ) => {
+    const clean = Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100;
+    setLibrary((lib) =>
+      lib.map((p) =>
+        p.id === activePhonemeId
+          ? {
+              ...p,
+              shape: {
+                ...p.shape,
+                [key]: clean,
+              },
+            }
+          : p
+      )
+    );
+  };
+
+  const startSculptFromAuto = () => {
+    if (!rigReport) return;
+    const seeded = seedDirectMorphsFromAutoShape(selShape, rigReport.matchedMouthChannels, mouthIntensity);
+    setLibrary((lib) =>
+      lib.map((p) =>
+        p.id === activePhonemeId
+          ? {
+              ...p,
+              shape: {
+                ...p.shape,
+                useDirectMorphs: true,
+                morphOverrides: seeded.morphOverrides,
+                jawBoneAmount: seeded.jawBoneAmount,
+              },
+            }
+          : p
+      )
+    );
+    setLibMsg(`Copied current "${activePhoneme?.label}" pose into direct sliders — refine freely!`);
+    window.setTimeout(() => setLibMsg(''), 2800);
+  };
+
+  const zeroDirectSculpt = () => {
+    setLibrary((lib) =>
+      lib.map((p) =>
+        p.id === activePhonemeId
+          ? {
+              ...p,
+              shape: {
+                ...p.shape,
+                useDirectMorphs: true,
+                morphOverrides: {},
+                jawBoneAmount: 0,
+                upperTeeth: 0,
+                upperTeethDepth: 0,
+                lowerTeeth: 0,
+                lowerTeethDepth: 0,
+              },
+            }
+          : p
+      )
+    );
+  };
+
+  const switchVisemeBackToAuto = () => {
+    setLibrary((lib) =>
+      lib.map((p) =>
+        p.id === activePhonemeId
+          ? {
+              ...p,
+              shape: {
+                ...p.shape,
+                useDirectMorphs: false,
+                morphOverrides: undefined,
+                jawBoneAmount: undefined,
+              },
+            }
+          : p
+      )
+    );
+  };
 
   const resetPhoneme = () => {
     const factory = PHONEME_LIBRARY.find((p) => p.id === activePhonemeId);
@@ -828,7 +1074,19 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
     const name = customNameDraft.trim();
     if (!name) return;
     const id = makeId('cp');
-    setLibrary((lib) => [...lib, { id, label: name, sounds: 'custom', shape: { ...selShape }, custom: true }]);
+    setLibrary((lib) => [
+      ...lib,
+      {
+        id,
+        label: name,
+        sounds: 'custom',
+        shape: {
+          ...selShape,
+          morphOverrides: selShape.morphOverrides ? { ...selShape.morphOverrides } : undefined,
+        },
+        custom: true,
+      },
+    ]);
     setActivePhonemeId(id);
     if (selWord && selChip) assignPhoneme(id);
     setCustomNameOpen(false);
@@ -844,9 +1102,74 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
   };
 
   const saveDefault = () => {
-    saveLibraryAsDefault(library);
-    setLibMsg('Saved as your default shapes');
+    saveLibraryAsDefault(library, actor?.id, actor?.label);
+    saveCharacterMouthIntensity(mouthIntensity, actor?.id, actor?.label);
+    setLibMsg(
+      actor?.label
+        ? `Saved default visemes for ${actor.label} (re-attaches automatically on re-import!)`
+        : 'Saved as your default shapes'
+    );
+    window.setTimeout(() => setLibMsg(''), 3200);
+  };
+
+  const exportVisemeProfile = () => {
+    const safeName = (actor?.label || 'character').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const payload = JSON.stringify({ character: actor?.label, mouthIntensity, library }, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}-visemes.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setLibMsg(`Exported ${safeName}-visemes.json`);
     window.setTimeout(() => setLibMsg(''), 2500);
+  };
+
+  const importVisemeProfile = async (file: File) => {
+    try {
+      const parsed = JSON.parse(await file.text()) as { mouthIntensity?: number; library?: Phoneme[] } | Phoneme[];
+      const importedLib = Array.isArray(parsed) ? parsed : parsed.library;
+      if (!Array.isArray(importedLib) || importedLib.length === 0) throw new Error('Invalid file');
+      const merged: Phoneme[] = PHONEME_LIBRARY.map((p) => {
+        const hit = importedLib.find((s) => s.id === p.id);
+        return {
+          ...p,
+          shape: hit
+            ? {
+                ...NEUTRAL_MOUTH,
+                ...hit.shape,
+                morphOverrides: hit.shape?.morphOverrides ? { ...hit.shape.morphOverrides } : undefined,
+              }
+            : { ...p.shape },
+        };
+      });
+      importedLib
+        .filter((s) => s.custom)
+        .forEach((s) =>
+          merged.push({
+            id: s.id,
+            label: s.label,
+            sounds: s.sounds,
+            shape: {
+              ...NEUTRAL_MOUTH,
+              ...s.shape,
+              morphOverrides: s.shape?.morphOverrides ? { ...s.shape.morphOverrides } : undefined,
+            },
+            custom: true,
+          })
+        );
+      setLibrary(merged);
+      if (!Array.isArray(parsed) && typeof parsed.mouthIntensity === 'number') {
+        setMouthIntensity(parsed.mouthIntensity);
+      }
+      saveLibraryAsDefault(merged, actor?.id, actor?.label);
+      setLibMsg(`Loaded visemes from ${file.name}`);
+      window.setTimeout(() => setLibMsg(''), 3000);
+    } catch {
+      setLibMsg('Could not read viseme JSON file.');
+      window.setTimeout(() => setLibMsg(''), 2800);
+    }
   };
 
   const applyMood = (id: string) => {
@@ -995,23 +1318,34 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             Click a shape to edit it on the right{selChip ? ' and assign it to the selected beat.' : '. Double-click to drop at the playhead.'}
           </p>
           <div className="grid grid-cols-2 gap-2">
-            {library.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => pickPhoneme(p.id)}
-                onDoubleClick={() => insertPhonemeAtPlayhead(p.id)}
-                title={`${p.sounds} (double-click to add at the playhead)`}
-                aria-pressed={activePhonemeId === p.id}
-                className={`flex flex-col items-center rounded-xl p-1.5 text-xs font-bold transition-shadow ${
-                  activePhonemeId === p.id ? 'bg-[#f2b84b] text-[#0e1d18]' : 'bg-[#0e1d18] hover:ring-2 hover:ring-[#f2b84b]'
-                } ${selChip?.phoneme === p.id ? 'ring-2 ring-[#4fb59a]' : ''}`}
-              >
-                <MouthIcon shape={p.shape} />
-                <span>{p.label}</span>
-                <span className="text-[10px] font-normal opacity-70 truncate max-w-full">{p.sounds}</span>
-              </button>
-            ))}
+            {library.map((p) => {
+              const isCustomSculpted = Boolean(p.shape.useDirectMorphs);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => pickPhoneme(p.id)}
+                  onDoubleClick={() => insertPhonemeAtPlayhead(p.id)}
+                  title={`${p.sounds}${isCustomSculpted ? ' · Custom morph sculpt' : ''} (double-click to add at the playhead)`}
+                  aria-pressed={activePhonemeId === p.id}
+                  className={`relative flex flex-col items-center rounded-xl p-1.5 text-xs font-bold transition-shadow ${
+                    activePhonemeId === p.id ? 'bg-[#f2b84b] text-[#0e1d18]' : 'bg-[#0e1d18] hover:ring-2 hover:ring-[#f2b84b]'
+                  } ${selChip?.phoneme === p.id ? 'ring-2 ring-[#4fb59a]' : ''}`}
+                >
+                  {isCustomSculpted && (
+                    <span
+                      title="Custom character morph sculpt"
+                      className={`absolute right-1.5 top-1.5 size-2 rounded-full ${
+                        activePhonemeId === p.id ? 'bg-[#0e1d18]' : 'bg-[#4fb59a]'
+                      }`}
+                    />
+                  )}
+                  <MouthIcon shape={p.shape} />
+                  <span>{p.label}</span>
+                  <span className="text-[10px] font-normal opacity-70 truncate max-w-full">{p.sounds}</span>
+                </button>
+              );
+            })}
           </div>
         </aside>
 
@@ -1346,7 +1680,14 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
         </div>
 
         <aside className={panel} aria-label="Face and head controls">
-          <h3 className="text-sm font-black tracking-tight">Shape: {activePhoneme?.label}</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-black tracking-tight truncate">Shape: {activePhoneme?.label}</h3>
+            {selShape.useDirectMorphs && (
+              <span className="shrink-0 rounded-md bg-[#4fb59a]/20 px-1.5 py-0.5 text-[10px] font-black text-[#4fb59a] border border-[#4fb59a]/40">
+                Sculpted
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap gap-1.5">
             <button type="button" className={btn} onClick={resetPhoneme}>
               Reset
@@ -1361,8 +1702,13 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
             >
               Save as custom
             </button>
-            <button type="button" className={btn} onClick={saveDefault}>
-              Save as default
+            <button
+              type="button"
+              className={`${btn} !bg-[#f2b84b] !text-[#0e1d18] !border-[#f2b84b]`}
+              onClick={saveDefault}
+              title="Saves all viseme shapes as the default for this character"
+            >
+              {isExternalActor && actor?.label ? `Save for ${actor.label}` : 'Save as default'}
             </button>
             {activePhoneme?.custom && (
               <button type="button" className={btn} onClick={deleteCustom}>
@@ -1370,6 +1716,39 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
               </button>
             )}
           </div>
+          {isExternalActor && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={exportVisemeProfile}
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+                title="Download this character's sculpted viseme set as JSON"
+              >
+                <Download className="size-3" aria-hidden="true" />
+                Export visemes
+              </button>
+              <button
+                type="button"
+                onClick={() => visemeImportRef.current?.click()}
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+                title="Load a saved viseme JSON profile onto this character"
+              >
+                <Upload className="size-3" aria-hidden="true" />
+                Import visemes
+              </button>
+              <input
+                ref={visemeImportRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void importVisemeProfile(f);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+          )}
           {customNameOpen && (
             <div className="flex flex-col gap-1.5 rounded-xl bg-[#0e1d18] p-2 border border-[#f2b84b]/60">
               <label className="text-[11px] font-bold text-[#f2b84b]">Name this mouth shape</label>
@@ -1404,24 +1783,361 @@ export const VoiceLipSyncStage: React.FC<VoiceLipSyncStageProps> = ({ store, ini
               {libMsg}
             </p>
           )}
-          {(['Lips and jaw', 'Teeth', 'Tongue'] as const).map((g) => (
-            <div key={g} className="flex flex-col gap-2">
-              <h4 className="mt-1 text-xs font-black uppercase tracking-wider text-[#f2b84b]">{g}</h4>
-              {MOUTH_SHAPE_KEYS.filter((k) => k.group === g).map((k) => (
-                <Slider
-                  key={k.key}
-                  label={k.label}
-                  hint={k.hint}
-                  min={k.min}
-                  max={k.max}
-                  lo={k.lo}
-                  hi={k.hi}
-                  value={selShape[k.key] ?? 0}
-                  onChange={(v) => setLibShape(k.key, v)}
-                />
-              ))}
+
+          {hasExternalMorphs && (
+            <div className="flex flex-col gap-2 rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#16302a] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSculptTab('character')}
+                  className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-black transition-colors ${
+                    sculptTab === 'character'
+                      ? 'bg-[#f2b84b] text-[#0e1d18]'
+                      : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                  }`}
+                >
+                  <SlidersHorizontal className="size-3" aria-hidden="true" />
+                  Character Morphs
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSculptTab('simple')}
+                  className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-black transition-colors ${
+                    sculptTab === 'simple'
+                      ? 'bg-[#f2b84b] text-[#0e1d18]'
+                      : 'text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                  }`}
+                >
+                  Simple Sliders
+                </button>
+              </div>
+
+              {!selShape.useDirectMorphs && (
+                <label className="block">
+                  <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]/85">
+                    <span>Auto-preset strength</span>
+                    <span className="tabular-nums text-[#f2b84b]">{Math.round(mouthIntensity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={1.4}
+                    step={0.05}
+                    value={mouthIntensity}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setMouthIntensity(next);
+                      saveCharacterMouthIntensity(next, actor?.id, actor?.label);
+                    }}
+                    className="w-full accent-[#f2b84b]"
+                  />
+                </label>
+              )}
             </div>
-          ))}
+          )}
+
+          {hasExternalMorphs && sculptTab === 'character' ? (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-1">
+                {!selShape.useDirectMorphs ? (
+                  <button
+                    type="button"
+                    onClick={startSculptFromAuto}
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#4fb59a] px-2 py-1 text-[11px] font-black text-[#0e1d18]"
+                    title="Copy the current auto-mapped mouth into editable direct morph sliders"
+                  >
+                    <Wand2 className="size-3" aria-hidden="true" />
+                    Copy current pose
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={switchVisemeBackToAuto}
+                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+                    title="Return this viseme to auto-mapped preset mode"
+                  >
+                    Use auto
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={zeroDirectSculpt}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#0e1d18] border border-[#2d584b] px-2 py-1 text-[11px] font-bold text-[#f3ead3] hover:border-[#f2b84b]"
+                  title="Zero every mouth morph and jaw angle to sculpt from neutral"
+                >
+                  <RotateCcw className="size-3" aria-hidden="true" />
+                  Zero all
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLinkSymmetry((v) => !v)}
+                  aria-pressed={linkSymmetry}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold border ${
+                    linkSymmetry
+                      ? 'bg-[#22473e] border-[#4fb59a] text-[#4fb59a]'
+                      : 'bg-[#0e1d18] border-[#2d584b] text-[#f3ead3]/75'
+                  }`}
+                  title={
+                    linkSymmetry
+                      ? 'Left & Right morph pairs move together. Click to sculpt asymmetric shapes.'
+                      : 'Left & Right morphs are unlocked independently.'
+                  }
+                >
+                  {linkSymmetry ? <Link2 className="size-3" aria-hidden="true" /> : <Unlink2 className="size-3" aria-hidden="true" />}
+                  L/R
+                </button>
+              </div>
+
+              {rigReport?.jawBoneName && (
+                <div className="rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
+                  <label className="block">
+                    <div className="flex justify-between text-xs font-black text-[#f2b84b]">
+                      <span>Jaw bone ({rigReport.jawBoneName})</span>
+                      <span className="tabular-nums">{(selShape.jawBoneAmount ?? 0).toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.25}
+                      step={0.01}
+                      value={selShape.jawBoneAmount ?? 0}
+                      onChange={(e) => setDirectJawAmount(Number(e.target.value))}
+                      className="w-full accent-[#f2b84b]"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {rigReport && rigReport.teethBoneNames.length > 0 && (
+                <div className="flex flex-col gap-1.5 rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
+                  <div className="flex items-center justify-between text-xs font-black text-[#f2b84b]">
+                    <span>Teeth bones</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTeethBoneSlider('upperTeeth', 0);
+                        setTeethBoneSlider('upperTeethDepth', 0);
+                        setTeethBoneSlider('lowerTeeth', 0);
+                        setTeethBoneSlider('lowerTeethDepth', 0);
+                      }}
+                      className="text-[10px] font-bold text-[#f3ead3]/70 hover:text-[#f2b84b]"
+                    >
+                      Reset teeth
+                    </button>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-[#4fb59a]">Top teeth</div>
+                    <label className="block">
+                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
+                        <span>Up / Down</span>
+                        <span className="tabular-nums text-[#f2b84b]">{(selShape.upperTeeth ?? 0).toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.01}
+                        value={selShape.upperTeeth ?? 0}
+                        onChange={(e) => setTeethBoneSlider('upperTeeth', Number(e.target.value))}
+                        className="w-full accent-[#f2b84b]"
+                      />
+                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
+                        <span>Up</span>
+                        <span>Down</span>
+                      </div>
+                    </label>
+                    <label className="block">
+                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
+                        <span>Back / Forward</span>
+                        <span className="tabular-nums text-[#f2b84b]">{(selShape.upperTeethDepth ?? 0).toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.01}
+                        value={selShape.upperTeethDepth ?? 0}
+                        onChange={(e) => setTeethBoneSlider('upperTeethDepth', Number(e.target.value))}
+                        className="w-full accent-[#f2b84b]"
+                      />
+                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
+                        <span>Back</span>
+                        <span>Forward</span>
+                      </div>
+                    </label>
+                  </div>
+                  <div className="space-y-1 border-t border-[#2d584b]/60 pt-1.5">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-[#4fb59a]">Bottom teeth</div>
+                    <label className="block">
+                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
+                        <span>Down / Up</span>
+                        <span className="tabular-nums text-[#f2b84b]">{(selShape.lowerTeeth ?? 0).toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.01}
+                        value={selShape.lowerTeeth ?? 0}
+                        onChange={(e) => setTeethBoneSlider('lowerTeeth', Number(e.target.value))}
+                        className="w-full accent-[#f2b84b]"
+                      />
+                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
+                        <span>Down</span>
+                        <span>Up</span>
+                      </div>
+                    </label>
+                    <label className="block">
+                      <div className="flex justify-between text-[11px] font-bold text-[#f3ead3]">
+                        <span>Back / Forward</span>
+                        <span className="tabular-nums text-[#f2b84b]">{(selShape.lowerTeethDepth ?? 0).toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.01}
+                        value={selShape.lowerTeethDepth ?? 0}
+                        onChange={(e) => setTeethBoneSlider('lowerTeethDepth', Number(e.target.value))}
+                        className="w-full accent-[#f2b84b]"
+                      />
+                      <div className="flex justify-between text-[10px] text-[#f3ead3]/55">
+                        <span>Back</span>
+                        <span>Forward</span>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[#f3ead3]/50" aria-hidden="true" />
+                <input
+                  value={morphSearch}
+                  onChange={(e) => setMorphSearch(e.target.value)}
+                  placeholder="Filter shape keys (lip, jaw, funnel, V_...)"
+                  aria-label="Filter character shape keys"
+                  className="w-full rounded-lg bg-[#0e1d18] border border-[#2d584b] pl-7 pr-6 py-1 text-xs font-semibold text-[#f3ead3] placeholder:text-[#f3ead3]/45"
+                />
+                {morphSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setMorphSearch('')}
+                    aria-label="Clear filter"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#f3ead3]/60 hover:text-[#f3ead3]"
+                  >
+                    <X className="size-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              {(() => {
+                const overrides = selShape.morphOverrides ?? {};
+                const activeCount = directMorphSliders.filter((item) =>
+                  item.keys.some((k) => (overrides[k] ?? 0) > 0.005)
+                ).length;
+                const tabs: { id: MorphFilterTab; label: string }[] = [
+                  { id: 'mouth', label: 'All Mouth' },
+                  { id: 'lips', label: 'Lips' },
+                  { id: 'jaw', label: 'Jaw' },
+                  { id: 'viseme', label: 'Visemes' },
+                  { id: 'tongueTeeth', label: 'Tongue/Teeth' },
+                  { id: 'active', label: `Active (${activeCount})` },
+                  { id: 'all', label: 'All Keys' },
+                ];
+                const q = morphSearch.trim().toLowerCase();
+                const visible = directMorphSliders.filter((item) => {
+                  const val = Math.max(...item.keys.map((k) => overrides[k] ?? 0));
+                  if (q) {
+                    const hitLabel = item.label.toLowerCase().includes(q);
+                    const hitRaw = item.keys.some((k) => k.toLowerCase().includes(q));
+                    if (!hitLabel && !hitRaw) return false;
+                  }
+                  if (morphFilter === 'all') return true;
+                  if (morphFilter === 'active') return val > 0.005;
+                  if (morphFilter === 'mouth') return item.category !== 'other';
+                  return item.category === morphFilter;
+                });
+
+                return (
+                  <>
+                    <div className="flex flex-wrap gap-1">
+                      {tabs.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setMorphFilter(t.id)}
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                            morphFilter === t.id
+                              ? 'bg-[#f2b84b] text-[#0e1d18]'
+                              : 'bg-[#0e1d18] text-[#f3ead3]/80 hover:text-[#f3ead3]'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex max-h-80 flex-col gap-1.5 overflow-y-auto rounded-xl bg-[#0e1d18] p-2 border border-[#2d584b]">
+                      {visible.length === 0 ? (
+                        <p className="py-3 text-center text-[11px] text-[#f3ead3]/60">
+                          {morphFilter === 'active'
+                            ? 'No active morphs yet — switch to All Mouth or click Copy current pose.'
+                            : 'No matching shape keys.'}
+                        </p>
+                      ) : (
+                        visible.map((item) => {
+                          const val = Math.max(...item.keys.map((k) => overrides[k] ?? 0));
+                          return (
+                            <label key={item.id} className="block" title={item.keys.join(' + ')}>
+                              <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-[#f3ead3]">
+                                <span className="truncate">
+                                  {item.label}
+                                  {item.isPaired && (
+                                    <span className="ml-1 text-[9px] font-normal text-[#4fb59a]">L+R</span>
+                                  )}
+                                </span>
+                                <span className={`shrink-0 tabular-nums ${val > 0.005 ? 'text-[#f2b84b]' : 'text-[#f3ead3]/45'}`}>
+                                  {val.toFixed(2)}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={1.25}
+                                step={0.01}
+                                value={val}
+                                onChange={(e) => setDirectMorphKeys(item.keys, Number(e.target.value))}
+                                className="w-full accent-[#f2b84b]"
+                              />
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          ) : (
+            (['Lips and jaw', 'Teeth', 'Tongue'] as const).map((g) => (
+              <div key={g} className="flex flex-col gap-2">
+                <h4 className="mt-1 text-xs font-black uppercase tracking-wider text-[#f2b84b]">{g}</h4>
+                {MOUTH_SHAPE_KEYS.filter((k) => k.group === g).map((k) => (
+                  <Slider
+                    key={k.key}
+                    label={k.label}
+                    hint={k.hint}
+                    min={k.min}
+                    max={k.max}
+                    lo={k.lo}
+                    hi={k.hi}
+                    value={(selShape[k.key] as number | undefined) ?? 0}
+                    onChange={(v) => setLibShape(k.key, v)}
+                  />
+                ))}
+              </div>
+            ))
+          )}
 
           <h3 className="mt-2 text-sm font-black tracking-tight">Mood</h3>
           <div className="flex flex-wrap gap-1.5">

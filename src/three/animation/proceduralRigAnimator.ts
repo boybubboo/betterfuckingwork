@@ -2632,6 +2632,10 @@ export class ProceduralRigController {
       this.speechVisemeFrame.tongueOut = m.tongueOut ?? 0;
       this.speechVisemeFrame.tongueLift = m.tongueLift ?? 0;
       this.speechVisemeFrame.tongueTip = m.tongueTip ?? 0;
+      this.speechVisemeFrame.morphOverrides = m.morphOverrides;
+      this.speechVisemeFrame.jawBoneAmount = m.jawBoneAmount;
+      this.speechVisemeFrame.useDirectMorphs = Boolean(m.useDirectMorphs);
+      this.speechVisemeFrame.mouthIntensity = vf.mouthIntensity ?? 1;
       this.speechVisemeFrame.energy = vf.speaking ? 1 : 0;
       this.speechVisemeFrame.headBob = 0;
       this.speechVisemeFrame.headTilt = 0;
@@ -2674,6 +2678,10 @@ export class ProceduralRigController {
         this.speechVisemeFrame.tongueOut = 0;
         this.speechVisemeFrame.tongueLift = 0;
         this.speechVisemeFrame.tongueTip = 0;
+        this.speechVisemeFrame.morphOverrides = undefined;
+        this.speechVisemeFrame.jawBoneAmount = undefined;
+        this.speechVisemeFrame.useDirectMorphs = false;
+        this.speechVisemeFrame.mouthIntensity = 1;
       }
 
       const nowSec = typeof performance !== 'undefined' ? performance.now() / 1000 : Date.now() / 1000;

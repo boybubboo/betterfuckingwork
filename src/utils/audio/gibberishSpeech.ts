@@ -29,6 +29,14 @@ export interface SpeechVisemeFrame {
   tongueOut?: number;
   tongueLift?: number;
   tongueTip?: number;
+  /** Optional raw GLB shape-key weights (e.g. CC5/ARKit morph names -> 0..1) for exact viseme sculpting. */
+  morphOverrides?: Record<string, number>;
+  /** Optional direct jaw bone drop amount (0..1) for CC_Base_JawRoot / Jaw bone when sculpting custom visemes. */
+  jawBoneAmount?: number;
+  /** When true, morphOverrides + jawBoneAmount replace auto-mapped mouth channels cleanly. */
+  useDirectMorphs?: boolean;
+  /** Multiplier for auto-mapped external mouth channels (default 1.0; does not scale direct morphOverrides). */
+  mouthIntensity?: number;
   energy: number;
   headBob: number;
   headTilt: number;

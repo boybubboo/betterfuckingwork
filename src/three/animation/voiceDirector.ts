@@ -33,6 +33,12 @@ export interface MouthShape {
   tongueLift?: number;
   /** Tongue tip only: -1 down, +1 up */
   tongueTip?: number;
+  /** Direct raw GLB shape-key weights (e.g. CC5/ARKit morph target name -> 0..1) for full character mouth sculpting. */
+  morphOverrides?: Record<string, number>;
+  /** Direct jaw bone opening (0..1) for external rigs (e.g. CC_Base_JawRoot) in Direct Morph mode. */
+  jawBoneAmount?: number;
+  /** When true, only morphOverrides + jawBoneAmount drive external GLB mouth morphs (bypasses auto-mapped presets). */
+  useDirectMorphs?: boolean;
 }
 
 export interface MouthSliderDef {
@@ -118,33 +124,177 @@ export function getPhoneme(id: string, library: Phoneme[] = PHONEME_LIBRARY): Ph
 }
 
 export function withDefaults(shape: Partial<MouthShape>): MouthShape {
-  return { ...NEUTRAL_MOUTH, ...shape };
+  return {
+    ...NEUTRAL_MOUTH,
+    ...shape,
+    morphOverrides: shape.morphOverrides ? { ...shape.morphOverrides } : undefined,
+  };
 }
 
 const LIB_KEY = 'voice-phoneme-library-v1';
+const CHAR_LIB_PREFIX = 'voice-phoneme-char-v1:';
+const CHAR_NAME_LIB_PREFIX = 'voice-phoneme-name-v1:';
+const CHAR_INTENSITY_PREFIX = 'voice-mouth-intensity-v1:';
 
-export function loadSavedLibrary(): Phoneme[] {
+function normalizeCharLabelKey(label?: string): string | null {
+  if (!label) return null;
+  const clean = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return clean.length >= 2 ? clean : null;
+}
+
+function hydrateLibraryFromRaw(raw: string): Phoneme[] {
+  const saved = JSON.parse(raw) as { id: string; label: string; sounds: string; shape: Partial<MouthShape>; custom?: boolean }[];
+  const out: Phoneme[] = PHONEME_LIBRARY.map((p) => {
+    const hit = saved.find((s) => s.id === p.id);
+    return { ...p, shape: hit ? withDefaults(hit.shape) : { ...p.shape } };
+  });
+  saved
+    .filter((s) => s.custom)
+    .forEach((s) => out.push({ id: s.id, label: s.label, sounds: s.sounds, shape: withDefaults(s.shape), custom: true }));
+  return out;
+}
+
+export function loadSavedLibrary(characterId?: string, characterLabel?: string): Phoneme[] {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LIB_KEY) : null;
+    if (typeof localStorage === 'undefined') {
+      return PHONEME_LIBRARY.map((p) => ({ ...p, shape: { ...p.shape } }));
+    }
+    if (characterId) {
+      const byId = localStorage.getItem(`${CHAR_LIB_PREFIX}${characterId}`);
+      if (byId) return hydrateLibraryFromRaw(byId);
+    }
+    const nameKey = normalizeCharLabelKey(characterLabel);
+    if (nameKey) {
+      const byName = localStorage.getItem(`${CHAR_NAME_LIB_PREFIX}${nameKey}`);
+      if (byName) return hydrateLibraryFromRaw(byName);
+    }
+    // For imported external characters without a saved profile yet, start from clean factory library
+    // rather than inheriting a different Character Maker default.
+    if (characterId && !characterId.startsWith('cm:')) {
+      return PHONEME_LIBRARY.map((p) => ({ ...p, shape: { ...p.shape } }));
+    }
+    const raw = localStorage.getItem(LIB_KEY);
     if (!raw) return PHONEME_LIBRARY.map((p) => ({ ...p, shape: { ...p.shape } }));
-    const saved = JSON.parse(raw) as { id: string; label: string; sounds: string; shape: Partial<MouthShape>; custom?: boolean }[];
-    const out: Phoneme[] = PHONEME_LIBRARY.map((p) => {
-      const hit = saved.find((s) => s.id === p.id);
-      return { ...p, shape: hit ? withDefaults(hit.shape) : { ...p.shape } };
-    });
-    saved.filter((s) => s.custom).forEach((s) => out.push({ id: s.id, label: s.label, sounds: s.sounds, shape: withDefaults(s.shape), custom: true }));
-    return out;
+    return hydrateLibraryFromRaw(raw);
   } catch {
     return PHONEME_LIBRARY.map((p) => ({ ...p, shape: { ...p.shape } }));
   }
 }
 
-export function saveLibraryAsDefault(lib: Phoneme[]): void {
+export function saveLibraryAsDefault(lib: Phoneme[], characterId?: string, characterLabel?: string): void {
   try {
-    localStorage.setItem(LIB_KEY, JSON.stringify(lib));
+    const payload = JSON.stringify(lib);
+    if (characterId) {
+      localStorage.setItem(`${CHAR_LIB_PREFIX}${characterId}`, payload);
+      const nameKey = normalizeCharLabelKey(characterLabel);
+      if (nameKey) {
+        // Also mirror under normalized character name so re-importing an updated GLB (e.g. Nigel without lashes)
+        // automatically inherits his sculpted visemes!
+        localStorage.setItem(`${CHAR_NAME_LIB_PREFIX}${nameKey}`, payload);
+      }
+      if (characterId.startsWith('cm:')) {
+        localStorage.setItem(LIB_KEY, payload);
+      }
+    } else {
+      localStorage.setItem(LIB_KEY, payload);
+    }
   } catch {
     /* storage full or blocked */
   }
+}
+
+export function loadCharacterMouthIntensity(characterId?: string, characterLabel?: string, isExternal = false): number {
+  const fallback = isExternal ? 0.65 : 1.0;
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    if (characterId) {
+      const raw = localStorage.getItem(`${CHAR_INTENSITY_PREFIX}${characterId}`);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) return THREE.MathUtils.clamp(parsed, 0.15, 1.5);
+      }
+    }
+    const nameKey = normalizeCharLabelKey(characterLabel);
+    if (nameKey) {
+      const raw = localStorage.getItem(`${CHAR_INTENSITY_PREFIX}name:${nameKey}`);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) return THREE.MathUtils.clamp(parsed, 0.15, 1.5);
+      }
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveCharacterMouthIntensity(value: number, characterId?: string, characterLabel?: string): void {
+  try {
+    const clamped = String(THREE.MathUtils.clamp(value, 0.15, 1.5));
+    if (characterId) localStorage.setItem(`${CHAR_INTENSITY_PREFIX}${characterId}`, clamped);
+    const nameKey = normalizeCharLabelKey(characterLabel);
+    if (nameKey) localStorage.setItem(`${CHAR_INTENSITY_PREFIX}name:${nameKey}`, clamped);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Converts an auto-mapped abstract MouthShape into concrete native GLB morph weights + jaw bone drop
+ * using the rig's matched mouth channels, giving artists a clean starting sculpt they can fine-tune.
+ */
+export function seedDirectMorphsFromAutoShape(
+  shape: MouthShape,
+  matchedMouthChannels: Record<string, string[]>,
+  intensity = 0.65
+): { morphOverrides: Record<string, number>; jawBoneAmount: number } {
+  const overrides: Record<string, number> = {};
+  const scale = THREE.MathUtils.clamp(intensity, 0.15, 1.5);
+  const put = (channel: string, rawVal: number) => {
+    const names = matchedMouthChannels[channel];
+    if (!names || names.length === 0) return;
+    const v = Math.round(THREE.MathUtils.clamp(rawVal * scale, 0, 1) * 100) / 100;
+    if (v <= 0.005) return;
+    for (const n of names) {
+      overrides[n] = Math.max(overrides[n] ?? 0, v);
+    }
+  };
+
+  const close = THREE.MathUtils.clamp(shape.close ?? 0, 0, 1);
+  const openFade = 1 - close;
+  const pursed = THREE.MathUtils.clamp(shape.pursed ?? 0, 0, 1);
+  const openAh = THREE.MathUtils.clamp(shape.openAh ?? 0, 0, 1.4) * openFade * (1 - pursed * 0.85);
+  const roundOo = THREE.MathUtils.clamp((shape.roundOo ?? 0) + pursed * 0.9, 0, 1.4) * openFade;
+  const wideEe = THREE.MathUtils.clamp(shape.wideEe ?? 0, 0, 1.4) * openFade * (1 - pursed);
+  const smile = THREE.MathUtils.clamp(shape.smile ?? 0, 0, 1.4) * (1 - pursed * 0.8);
+  const snarl = THREE.MathUtils.clamp(shape.snarl ?? 0, -1, 1) * openFade;
+  const teeth = THREE.MathUtils.clamp(shape.teeth ?? 0, 0, 1.4) * openFade;
+
+  const rawOpenVal = openAh * 0.92 + roundOo * 0.32 + wideEe * 0.22 + teeth * 0.25 - close * 0.65;
+  put('open', Math.min(1, rawOpenVal));
+  put('openExtreme', Math.max(0, (rawOpenVal - 0.85) * 1.4));
+  put('close', close);
+  put('round', roundOo * (1 - pursed * 0.35));
+  put('pucker', Math.max(pursed, roundOo * 0.6));
+  put('wide', wideEe);
+  put('smile', smile);
+  put('snarlUp', Math.max(0, snarl) + teeth * 0.35);
+  put('snarlDown', Math.max(0, -snarl));
+  put('lowerDrop', teeth * 0.45 + openAh * 0.18);
+  put('dental', teeth * 0.85);
+
+  const jawBoneAmount =
+    Math.round(
+      THREE.MathUtils.clamp(
+        (openAh * 0.8 + roundOo * 0.35 + wideEe * 0.2 + teeth * 0.2 + Math.max(0, snarl) * 0.12) *
+          (1 - close * 0.92) *
+          scale,
+        0,
+        1
+      ) * 100
+    ) / 100;
+
+  return { morphOverrides: overrides, jawBoneAmount };
 }
 
 export function guessPhonemes(rawWord: string): string[] {
@@ -297,6 +447,8 @@ export interface VoiceOverrideFrame {
   /** null = auto (ON for CC_Base hybrid or bone-only rigs), boolean = explicit override. */
   forceDriveJawBone?: boolean | null;
   flipJawAxis?: boolean;
+  /** Scales auto-mapped mouth presets for external rigs (0.15..1.5); direct sculpted morphs stay 1:1. */
+  mouthIntensity?: number;
 }
 
 interface FacePart {

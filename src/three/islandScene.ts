@@ -23,6 +23,7 @@ import {
   getSharedBotwUniforms,
   syncTerrainAtmosphereQuality,
 } from './rendering/botwStyleUtils';
+import { isIOSDevice } from './rendering/webglUtils';
 import {
   getBiome,
 } from '../data/registries';
@@ -79,6 +80,9 @@ import {
   computeWeatherWindFactor,
   getForestTreeArchetypeKey,
 } from './foliage/canopyClusterBuilder';
+import {
+  buildSurfaceVinesGroup,
+} from './foliage/surfaceVinesBuilder';
 import {
   resolveEffectiveVistaTreeConfig,
 } from '../utils/vaults/defaultTreeStyles';
@@ -300,8 +304,9 @@ export function buildIslandMesh(
     ? getWorldMapRadius(worldMapContext?.worldMap)
     : effectiveLandRadius;
 
+  const isIOS = isIOSDevice();
   const renderSize = TERRAIN_RENDER_SIZE;
-  const waterDepthTexSize = worldRadius > 300 ? 768 : 384;
+  const waterDepthTexSize = isIOS ? 256 : (worldRadius > 300 ? 768 : 384);
   const initialQuality = options?.terrainQuality ?? 'balanced';
   syncTerrainAtmosphereQuality(initialQuality);
   const regionalClimateTex = getOrBuildRegionalClimateTexture(terrain);
@@ -596,24 +601,30 @@ export function buildIslandMesh(
   let riverFish = buildRiverFishGroup(terrain, islandGroup, timeUniform);
 
   // Tactile underwater riverbed pebbles, smooth river rocks & swaying aquatic greenery (3 GPU-instanced draw calls)
-  let riverbedEcosystemGroup: THREE.Group | null = buildRiverbedEcosystemGroup(terrain, timeUniform);
+  let riverbedEcosystemGroup: THREE.Group | null = isIOS
+    ? null
+    : buildRiverbedEcosystemGroup(terrain, timeUniform);
   if (riverbedEcosystemGroup) {
     islandGroup.add(riverbedEcosystemGroup);
   }
 
   // Scattered autumn ground leaves (single GPU InstancedMesh, shown in Fall season or when weather === 'leaves')
-  let fallGroundLeavesMesh: THREE.InstancedMesh | null = buildFallGroundLeavesGroup(terrain);
+  let fallGroundLeavesMesh: THREE.InstancedMesh | null = isIOS
+    ? null
+    : buildFallGroundLeavesGroup(terrain);
   if (fallGroundLeavesMesh) {
     fallGroundLeavesMesh.visible = level.weather === 'leaves';
     islandGroup.add(fallGroundLeavesMesh);
   }
 
   // GPU-instanced specialty grass varieties (Weedy Wheat, Indian Plumes, Carex, Clover, Smooth Moss, Dandelions) & dropdown extras
-  let grassEcosystemGroup: THREE.Group | null = buildGrassEcosystemPropsGroup(
-    terrain,
-    resolveGrassConfig(level.grass),
-    timeUniform
-  );
+  let grassEcosystemGroup: THREE.Group | null = isIOS
+    ? null
+    : buildGrassEcosystemPropsGroup(
+        terrain,
+        resolveGrassConfig(level.grass),
+        timeUniform
+      );
   if (grassEcosystemGroup) {
     islandGroup.add(grassEcosystemGroup);
   }
@@ -621,9 +632,22 @@ export function buildIslandMesh(
   const grassContainer = new THREE.Group();
   const instancedGroup = new THREE.Group();
   const customScatterGroups = new THREE.Group();
+  const surfaceVinesContainer = new THREE.Group();
+  surfaceVinesContainer.name = 'SurfaceVinesContainer';
+  surfaceVinesContainer.userData.isSurfaceVine = true;
+  if (terrain.surfaceVines && terrain.surfaceVines.length > 0) {
+    surfaceVinesContainer.add(buildSurfaceVinesGroup(terrain.surfaceVines));
+  }
   const vistaContainer = new THREE.Group();
-  const volumetricAtmosphere = new VolumetricAtmosphereSystem(level, isSoftwareGl);
-  islandGroup.add(grassContainer, instancedGroup, customScatterGroups, vistaContainer, volumetricAtmosphere.group);
+  const volumetricAtmosphere = new VolumetricAtmosphereSystem(level, isSoftwareGl || isIOS);
+  islandGroup.add(
+    grassContainer,
+    instancedGroup,
+    customScatterGroups,
+    surfaceVinesContainer,
+    vistaContainer,
+    volumetricAtmosphere.group
+  );
 
   // Keep shadowed cave stone warm mountain-beige (avoid strong blue shadow lift / sky rim on cave interiors & boulders)
   applyBotwStyleToObject(cavesContainer, style, { rimStrengthScale: 0.30, shadowLiftScale: 0.20 });
@@ -646,7 +670,7 @@ export function buildIslandMesh(
     harvestableScatter,
     terrainMesh,
     chunkedTerrain,
-    terrainRenderSize: renderSize,
+    terrainRenderSize: chunkedTerrain.terrainRenderSize,
     terrainWorldRadius: worldRadius,
     waterDepthTex,
     waterDepthTexData,
@@ -883,6 +907,7 @@ export function buildIslandMesh(
       grassContainer.visible = visible;
       instancedGroup.visible = visible;
       customScatterGroups.visible = visible;
+      surfaceVinesContainer.visible = visible;
       vistaContainer.visible = visible;
       if (dirtPebbleMesh) dirtPebbleMesh.visible = visible;
       if (handles.grassSystem) {
@@ -954,6 +979,17 @@ export function buildIslandMesh(
         nextGrassEco.visible = grassContainer.visible;
         grassEcosystemGroup = nextGrassEco;
         islandGroup.add(nextGrassEco);
+      }
+    },
+    updateSurfaceVinesInPlace: (strokes) => {
+      if (surfaceVinesContainer.children.length > 0) {
+        disposeObject3D(surfaceVinesContainer);
+        surfaceVinesContainer.clear();
+      }
+      if (strokes && strokes.length > 0) {
+        const built = buildSurfaceVinesGroup(strokes);
+        applyBotwStyleToObject(built, style, { rimStrengthScale: 0.72, shadowLiftScale: 0.65 });
+        surfaceVinesContainer.add(built);
       }
     },
     volumetricAtmosphere,

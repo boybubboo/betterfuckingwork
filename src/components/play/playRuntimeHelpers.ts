@@ -313,6 +313,16 @@ export interface RuntimeEntity {
     activeTimer: number;
     cooldownUntil: number;
   } | null;
+  roadFollow?: {
+    roadIdx: number;
+    t: number;
+    dir: 1 | -1;
+    speed: number;
+    isRider: boolean;
+    phase: number;
+    lastGreetAt: number;
+  } | null;
+  chimneyFxRuntime?: FxEmitterRuntime | null;
 }
 
 export interface WeaponCombatProfile {

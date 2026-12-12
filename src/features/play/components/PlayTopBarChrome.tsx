@@ -99,7 +99,7 @@ export const PlayTopBarChrome: React.FC<PlayTopBarChromeProps> = ({
   onBackToEditor,
 }) => {
   return (
-    <div className="fixed top-4 left-1/2 -translate-x-1/2 flex items-center gap-2 z-20">
+    <div className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 max-w-[calc(100vw-16px)] overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden flex items-center gap-1.5 sm:gap-2 z-20 px-0.5">
       {resolvedChrome.showTopBar && (
         <>
           <div

@@ -9,6 +9,7 @@ import type {
   MountainProfileConfig,
   ProceduralTerrainConfig,
   RockSizeClass,
+  SurfaceVineStroke,
   TerrainData,
   TerrainQualityTier,
   TerrainTexturePaletteSettings,
@@ -169,6 +170,9 @@ export interface CaveBatRuntimeHandle {
   group: THREE.Group;
   leftWing: THREE.Object3D;
   rightWing: THREE.Object3D;
+  leftWingOuter?: THREE.Object3D;
+  rightWingOuter?: THREE.Object3D;
+  baseScale?: number;
   roostPos: [number, number, number];
   roostWorldPos: [number, number, number];
   scareRadius: number;
@@ -225,6 +229,7 @@ export interface IslandSceneHandles {
   updateWorldMapUniforms?: (ctx?: WorldMapRenderContext) => void;
   updateTallGrassColor?: (hex?: string) => void;
   updateGrassEcosystemInPlace?: (nextLevel: GameLevel) => void;
+  updateSurfaceVinesInPlace?: (strokes?: SurfaceVineStroke[]) => void;
   volumetricAtmosphere?: VolumetricAtmosphereSystem;
 }
 

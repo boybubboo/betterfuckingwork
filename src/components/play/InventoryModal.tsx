@@ -68,6 +68,7 @@ interface InventoryModalProps {
   onMixItems: (itemIdA: string, itemIdB: string) => void;
   onCraftRecipe?: (recipe: CraftingRecipe) => void;
   onRepairItem?: (itemId: string) => void;
+  onBackToEditor?: () => void;
   onClose: () => void;
 }
 
@@ -95,6 +96,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onMixItems,
   onCraftRecipe,
   onRepairItem,
+  onBackToEditor,
   onClose,
 }) => {
   const cfg = useMemo(
@@ -421,22 +423,22 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-3 sm:p-6"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-2 sm:p-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-2xl bg-[#111520] text-[#F3F5FA] border border-white/12 shadow-2xl overflow-hidden"
+        className="w-full max-w-5xl max-h-[92dvh] flex flex-col rounded-2xl bg-[#111520] text-[#F3F5FA] border border-white/12 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header + Hero Live Stats */}
-        <header className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-3 bg-[#161B29]">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#20B46A]/18 border border-[#20B46A]/35 flex items-center justify-center text-[#20B46A]">
-              <Backpack size={19} />
+        <header className="px-3.5 sm:px-5 py-2.5 sm:py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 sm:gap-3 bg-[#161B29]">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#20B46A]/18 border border-[#20B46A]/35 flex items-center justify-center text-[#20B46A] shrink-0">
+              <Backpack size={18} />
             </div>
-            <div>
-              <h2 className="text-base font-extrabold tracking-tight">{resolvedTitle}</h2>
-              <p className="text-xs text-[#94A3B8]">{cfg.panelSubtitle}</p>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-extrabold tracking-tight truncate">{resolvedTitle}</h2>
+              <p className="text-[11px] sm:text-xs text-[#94A3B8] truncate">{cfg.panelSubtitle}</p>
             </div>
           </div>
 
@@ -492,14 +494,23 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               <span className="tabular-nums">DEF {defensePower}</span>
             </div>
             <div className="text-[#20B46A] tabular-nums">SPD {speedPct}%</div>
+            {onBackToEditor && (
+              <button
+                type="button"
+                onClick={onBackToEditor}
+                className="px-2.5 h-9 sm:h-8 rounded-lg bg-white/10 hover:bg-white/18 text-[#E2E8F0] text-[11px] font-extrabold whitespace-nowrap shrink-0"
+              >
+                Editor
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
-              className="px-2.5 h-8 rounded-lg bg-white/8 hover:bg-white/14 flex items-center gap-1.5 text-[#D0D6E5] text-[11px] font-bold whitespace-nowrap shrink-0"
+              className="px-3 h-9 sm:h-8 rounded-lg bg-white/10 hover:bg-white/16 flex items-center gap-1.5 text-[#D0D6E5] text-[11px] font-bold whitespace-nowrap shrink-0"
               title={`Close (${toggleKeyLabel} / Esc)`}
             >
-              <span>{toggleKeyLabel}</span>
-              <X size={14} />
+              <span className="hidden sm:inline">{toggleKeyLabel}</span>
+              <X size={15} />
             </button>
           </div>
         </header>

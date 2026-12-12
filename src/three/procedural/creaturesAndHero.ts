@@ -29,6 +29,7 @@ import {
   SdfFieldEvaluator,
   type SdfPrimitive,
 } from '../world/sdfMarchingCubes';
+import { getOrBuildOrganicFlyerBatGeos } from './sdfBatBuilder';
 
 const sdfCreatureDetailGeoCache = new Map<string, THREE.BufferGeometry>();
 function getOrBuildSdfCreatureDetailGeo(
@@ -1250,147 +1251,8 @@ interface FlyerSdfGeos {
   wingR: THREE.BufferGeometry;
 }
 
-let cachedFlyerSdfGeos: FlyerSdfGeos | null = null;
-
 function getOrBuildFlyerSdfGeos(): FlyerSdfGeos {
-  if (cachedFlyerSdfGeos) return cachedFlyerSdfGeos;
-
-  // Gargoyle / bat flyer core facing +Z with horned head, glowing eyes & stub tail
-  const bodyPrims: SdfPrimitive[] = [
-    {
-      kind: 'capsule',
-      a: [0, 0.34, -0.14],
-      b: [0, 0.44, 0.14],
-      oval: [1.05, 0.92],
-      startRadius: 0.19,
-      midRadius: 0.25,
-      endRadius: 0.21,
-      curvature: 0.02,
-      blendScale: 0.45,
-      color: [1, 1, 1],
-      boneA: 0,
-    },
-    // Snouted gargoyle head
-    {
-      kind: 'ellipsoid',
-      a: [0, 0.56, 0.2],
-      b: [0.165, 0.155, 0.18],
-      startRadius: 0.16,
-      midRadius: 0.16,
-      endRadius: 0.16,
-      curvature: 0,
-      blendScale: 0.35,
-      color: [1, 1, 1],
-      boneA: 0,
-    },
-    // Swept horns
-    {
-      kind: 'capsule',
-      a: [-0.09, 0.67, 0.17],
-      b: [-0.19, 0.84, 0.02],
-      startRadius: 0.042,
-      midRadius: 0.028,
-      endRadius: 0.012,
-      curvature: 0.02,
-      blendScale: 0.22,
-      color: [0.35, 0.28, 0.42],
-      boneA: 0,
-    },
-    {
-      kind: 'capsule',
-      a: [0.09, 0.67, 0.17],
-      b: [0.19, 0.84, 0.02],
-      startRadius: 0.042,
-      midRadius: 0.028,
-      endRadius: 0.012,
-      curvature: 0.02,
-      blendScale: 0.22,
-      color: [0.35, 0.28, 0.42],
-      boneA: 0,
-    },
-    // Tapered demon tail
-    {
-      kind: 'capsule',
-      a: [0, 0.24, -0.22],
-      b: [0, 0.08, -0.52],
-      startRadius: 0.065,
-      midRadius: 0.042,
-      endRadius: 0.016,
-      curvature: -0.04,
-      blendScale: 0.25,
-      color: [0.65, 0.6, 0.72],
-      boneA: 0,
-    },
-  ];
-  const bodyGeo = polygonizeSdfToGeometry(new SdfFieldEvaluator(bodyPrims, 0.07), 1, 24, false).geometry;
-  bodyGeo.deleteAttribute('color');
-
-  const makeWingGeo = (side: -1 | 1): THREE.BufferGeometry => {
-    const prims: SdfPrimitive[] = [
-      // Leading bat-wing arm spar
-      {
-        kind: 'capsule',
-        a: [0, 0, 0.02],
-        b: [side * 0.42, 0.14, 0.12],
-        startRadius: 0.045,
-        midRadius: 0.036,
-        endRadius: 0.032,
-        curvature: 0.02,
-        blendScale: 0.22,
-        color: [1, 1, 1],
-        boneA: 0,
-      },
-      {
-        kind: 'capsule',
-        a: [side * 0.42, 0.14, 0.12],
-        b: [side * 0.88, 0.04, -0.06],
-        startRadius: 0.034,
-        midRadius: 0.024,
-        endRadius: 0.014,
-        curvature: -0.02,
-        blendScale: 0.2,
-        color: [1, 1, 1],
-        boneA: 0,
-      },
-      // Stretched leathery membrane fan blades
-      {
-        kind: 'capsule',
-        a: [side * 0.18, 0.02, -0.04],
-        b: [side * 0.74, -0.06, -0.24],
-        oval: [1.0, 0.24],
-        startRadius: 0.16,
-        midRadius: 0.19,
-        endRadius: 0.08,
-        curvature: 0,
-        blendScale: 0.3,
-        color: [1, 1, 1],
-        boneA: 0,
-      },
-      {
-        kind: 'capsule',
-        a: [side * 0.14, -0.02, -0.14],
-        b: [side * 0.46, -0.12, -0.32],
-        oval: [1.0, 0.24],
-        startRadius: 0.14,
-        midRadius: 0.15,
-        endRadius: 0.05,
-        curvature: 0,
-        blendScale: 0.28,
-        color: [1, 1, 1],
-        boneA: 0,
-      },
-    ];
-    const g = polygonizeSdfToGeometry(new SdfFieldEvaluator(prims, 0.07), 1, 22, false).geometry;
-    g.deleteAttribute('color');
-    return g;
-  };
-
-  cachedFlyerSdfGeos = {
-    body: bodyGeo,
-    wingL: makeWingGeo(-1),
-    wingR: makeWingGeo(1),
-  };
-  return cachedFlyerSdfGeos;
+  return getOrBuildOrganicFlyerBatGeos();
 }
 
 /**
@@ -1434,6 +1296,12 @@ export function buildProceduralBaddieModel(
 
   if (isFlyer) {
     const flyerGeos = getOrBuildFlyerSdfGeos();
+    const wingMat = new THREE.MeshStandardMaterial({
+      color: armorColor,
+      roughness: 0.62,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
     const bodyPivot = new THREE.Group();
     bodyPivot.name = 'Hips';
     bodyPivot.position.y = 0.45;
@@ -1443,15 +1311,15 @@ export function buildProceduralBaddieModel(
 
     const wingL = new THREE.Group();
     wingL.name = 'LeftWing';
-    wingL.position.set(-0.2, 0.44, 0.0);
-    const wingLMesh = new THREE.Mesh(flyerGeos.wingL, darkMat);
+    wingL.position.set(-0.2, 0.46, 0.02);
+    const wingLMesh = new THREE.Mesh(flyerGeos.wingL, wingMat);
     wingLMesh.castShadow = true;
     wingL.add(wingLMesh);
 
     const wingR = new THREE.Group();
     wingR.name = 'RightWing';
-    wingR.position.set(0.2, 0.44, 0.0);
-    const wingRMesh = new THREE.Mesh(flyerGeos.wingR, darkMat);
+    wingR.position.set(0.2, 0.46, 0.02);
+    const wingRMesh = new THREE.Mesh(flyerGeos.wingR, wingMat);
     wingRMesh.castShadow = true;
     wingR.add(wingRMesh);
 
@@ -1491,8 +1359,9 @@ export function buildProceduralBaddieModel(
       wingR,
       slashArc,
       slashMat,
-      flashMaterials: [bodyMat, darkMat],
+      flashMaterials: [bodyMat, wingMat],
     };
+    darkMat.dispose();
     group.userData.baddieRig = rig;
     return { group, rig };
   }

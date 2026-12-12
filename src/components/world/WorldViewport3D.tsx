@@ -16,6 +16,7 @@ import type {
   GameProject,
   PlatformerModuleId,
   StoryCameraShot,
+  SurfaceVineStroke,
   TerrainBrush,
   TerrainBrushFalloff,
   TerrainQualityTier,
@@ -26,6 +27,8 @@ import type {
   WorldEditorScope,
   WorldMapData,
 } from '../../types/maker';
+import { resolveSurfaceVineBrushConfig } from '../../three/foliage/surfaceVinesBuilder';
+import { buildVillageStreetBuntingGroup } from '../../three/architecture/storybookBuildingDetails';
 import { buildCurveInstance, sampleCurveTransforms } from '../../three/rendering/curveGuide';
 import { registerDirectorViewportBridge } from '../../utils/runtime/directorBridge';
 import {
@@ -273,6 +276,12 @@ function getBrushAccentHex(brush: TerrainBrush): string {
       return '#E2E8F0';
     case 'scatterPlant':
       return '#10B981';
+    case 'paintVines':
+      return '#22C55E';
+    case 'paintRoots':
+      return '#A16207';
+    case 'eraseVines':
+      return '#EF4444';
     default:
       return '#F59E0B';
   }
@@ -310,7 +319,9 @@ function hasVillageAnimation(obj: THREE.Object3D): boolean {
       ud.spinningWaterwheel ||
       ud.spinningWindmillRotor ||
       ud.grazingCow ||
-      ud.rootingPig
+      ud.rootingPig ||
+      ud.chimneySmokePuffs ||
+      ud.swayingClothItems
   );
 }
 
@@ -358,6 +369,8 @@ interface WorldViewport3DProps {
   onScaleEntity: (id: string, scale: number) => void;
   onBrushStroke: (x: number, z: number, meta?: TerrainBrushStrokeMeta) => void;
   onCommitCaveStroke?: (stroke: CaveSplineStrokeInput) => void;
+  onCommitSurfaceVineStroke?: (stroke: SurfaceVineStroke) => void;
+  onEraseSurfaceVinesAt?: (point: [number, number, number], radius: number, recordUndo: boolean) => void;
   onWorldMapBrushStroke?: (x: number, z: number, meta?: { isStart: boolean }) => void;
   onSelectWorldLandFrom3D?: (regionCode: number | null) => void;
   onAddAtPoint: (pos: { x: number; y: number }, elevationY?: number) => void;
@@ -422,6 +435,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   onScaleEntity,
   onBrushStroke,
   onCommitCaveStroke,
+  onCommitSurfaceVineStroke,
+  onEraseSurfaceVinesAt,
   onWorldMapBrushStroke,
   onSelectWorldLandFrom3D,
   onAddAtPoint,
@@ -509,6 +524,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   immerseRef.current.active = Boolean(immerseActive);
   const lastIslandStructKeyRef = useRef<string>('');
   const lastCavesSigRef = useRef<string>('');
+  const lastSurfaceVinesSigRef = useRef<string>('');
   const lastTerrainRevRef = useRef<number>(-1);
   const lastWorldMapRevRef = useRef<number>(-1);
   const lastEntityStructKeyRef = useRef<string>('');
@@ -578,6 +594,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onScaleEntity,
     onBrushStroke,
     onCommitCaveStroke,
+    onCommitSurfaceVineStroke,
+    onEraseSurfaceVinesAt,
     onWorldMapBrushStroke,
     onSelectWorldLandFrom3D,
     onAddAtPoint,
@@ -632,6 +650,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onScaleEntity,
     onBrushStroke,
     onCommitCaveStroke,
+    onCommitSurfaceVineStroke,
+    onEraseSurfaceVinesAt,
     onWorldMapBrushStroke,
     onSelectWorldLandFrom3D,
     onAddAtPoint,
@@ -1168,8 +1188,19 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     const _immerseCamTarget = new THREE.Vector3();
     const _immerseLookTarget = new THREE.Vector3();
 
-    let activeMode: 'none' | 'dragEntity' | 'rotateEntity' | 'scaleEntity' | 'brush' | 'caveDraw' =
-      'none';
+    const _upAxis = new THREE.Vector3(0, 1, 0);
+    const _normalMat3 = new THREE.Matrix3();
+    const _hitSurfNormal = new THREE.Vector3();
+
+    let activeMode:
+      | 'none'
+      | 'dragEntity'
+      | 'rotateEntity'
+      | 'scaleEntity'
+      | 'brush'
+      | 'caveDraw'
+      | 'vineDraw'
+      | 'vineErase' = 'none';
     let activeEntityId: string | null = null;
     let dragStartX = 0;
     let startVal = 0;
@@ -1190,6 +1221,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     let caveDrawPoints: CaveStrokePoint[] = [];
     let caveDrawTargetId: string | null = null;
     let caveDrawLastTip: { x: number; z: number } | null = null;
+    let liveVineStroke: SurfaceVineStroke | null = null;
+    let lastVinePreviewTimeMs = 0;
 
     const clearLiveCavePreview = () => {
       caveDrawPreviewGroup.visible = false;
@@ -1791,6 +1824,68 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       return null;
     };
 
+    const isSurfaceVineBrush = (b: TerrainBrush): boolean =>
+      b === 'paintVines' || b === 'paintRoots' || b === 'eraseVines';
+
+    const raycastPaintSurface = (
+      clientX: number,
+      clientY: number
+    ): { point: THREE.Vector3; normal: THREE.Vector3 } | null => {
+      const refs = sceneRefs.current;
+      if (!refs) return null;
+      updatePointer(clientX, clientY);
+      raycaster.setFromCamera(pointerNdc, camera);
+      const targets: THREE.Object3D[] = [
+        ...refs.islandContainer.children,
+        ...refs.entitiesContainer.children,
+      ];
+      const hits = raycaster.intersectObjects(targets, true);
+      for (const hit of hits) {
+        const obj = hit.object;
+        if (!(obj instanceof THREE.Mesh) || !obj.visible) continue;
+        // Walk up ancestors to skip existing vines, water planes, grass blades, x-ray helpers, sky & hidden groups
+        let skip = false;
+        let cur: THREE.Object3D | null = obj;
+        while (cur) {
+          if (
+            !cur.visible ||
+            cur.userData?.isSurfaceVine ||
+            cur.userData?.waterBodyId ||
+            cur.userData?.isOceanWater ||
+            cur.userData?.isWater ||
+            cur.userData?.isGrass ||
+            cur.userData?.isCaveXRayOverlay ||
+            cur.name === 'StylizedGrassGroup' ||
+            cur.name === 'VolumetricAtmosphere'
+          ) {
+            skip = true;
+            break;
+          }
+          cur = cur.parent;
+        }
+        if (skip) continue;
+        // Skip transparent helper/water materials
+        const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+        if (mat && mat.transparent && mat.opacity < 0.45) continue;
+
+        if (hit.face) {
+          _normalMat3.getNormalMatrix(obj.matrixWorld);
+          _hitSurfNormal.copy(hit.face.normal).applyMatrix3(_normalMat3).normalize();
+          // Ensure normal points outward toward the painter's camera (critical for DoubleSide cave ceilings/walls!)
+          if (_hitSurfNormal.dot(raycaster.ray.direction) > 0) {
+            _hitSurfNormal.negate();
+          }
+        } else {
+          _hitSurfNormal.set(0, 1, 0);
+        }
+        return {
+          point: hit.point.clone(),
+          normal: _hitSurfNormal.clone(),
+        };
+      }
+      return null;
+    };
+
     let immerseDragMode: 'none' | 'look' | 'pan' = 'none';
     let immersePrevClient = { x: 0, y: 0 };
 
@@ -1960,6 +2055,41 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
               nodeRadius,
               nodeHeight
             );
+          }
+          return;
+        }
+
+        // 3D Surface Painting for Vines & Gnarled Roots (raycasts any rock, cave arch, wall, building, or terrain!)
+        if (propsRef.current.worldEditorScope !== 'worldMap' && isSurfaceVineBrush(curBrush)) {
+          const surfHit = raycastPaintSurface(e.clientX, e.clientY);
+          if (surfHit) {
+            if (curBrush === 'eraseVines') {
+              activeMode = 'vineErase';
+              const eraseRad = Math.max(0.85, r * 0.32);
+              lastStrokeTimeMs = performance.now();
+              propsRef.current.onEraseSurfaceVinesAt?.(
+                [surfHit.point.x, surfHit.point.y, surfHit.point.z],
+                eraseRad,
+                true
+              );
+            } else {
+              activeMode = 'vineDraw';
+              const vineCfg = resolveSurfaceVineBrushConfig(
+                curLevel.terrain?.floraScatterSettings?.surfaceVineBrush
+              );
+              const kind = curBrush === 'paintRoots' ? vineCfg.rootStyle : vineCfg.vineStyle;
+              liveVineStroke = {
+                id: `sv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                kind,
+                points: [[surfHit.point.x, surfHit.point.y, surfHit.point.z]],
+                normals: [[surfHit.normal.x, surfHit.normal.y, surfHit.normal.z]],
+                radius: vineCfg.thickness,
+                leafDensity: vineCfg.leafDensity,
+                hangLength: curBrush === 'paintRoots' ? 0 : vineCfg.hangLength,
+                seed: Math.floor(Math.random() * 1000000),
+              };
+              lastVinePreviewTimeMs = performance.now();
+            }
           }
           return;
         }
@@ -2183,6 +2313,65 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         const isWorldMapEdit =
           propsRef.current.worldEditorScope === 'worldMap' &&
           getEnvironmentType(propsRef.current.level) === 'openWorld';
+
+        // 3D Surface Vines & Roots hover reticle + live drag painting/erasing
+        if (!isWorldMapEdit && isSurfaceVineBrush(curBrush)) {
+          const surfHit = raycastPaintSurface(e.clientX, e.clientY);
+          if (surfHit) {
+            const accent = getBrushAccentHex(curBrush);
+            refs.brushOuterMat.color.set(accent);
+            refs.brushInnerMat.color.set(accent);
+            refs.brushInnerRing.scale.setScalar(0.45);
+            refs.brushGroup.visible = true;
+            refs.brushGroup.position
+              .copy(surfHit.point)
+              .addScaledVector(surfHit.normal, 0.06);
+            refs.brushGroup.quaternion.setFromUnitVectors(_upAxis, surfHit.normal);
+            const ringRad =
+              curBrush === 'eraseVines'
+                ? Math.max(0.85, r * 0.32)
+                : Math.max(
+                    0.32,
+                    resolveSurfaceVineBrushConfig(
+                      propsRef.current.level.terrain?.floraScatterSettings?.surfaceVineBrush
+                    ).thickness * 3.8
+                  );
+            refs.brushGroup.scale.setScalar(ringRad);
+
+            if (activeMode === 'vineDraw' && liveVineStroke) {
+              const lastPt = liveVineStroke.points[liveVineStroke.points.length - 1];
+              const d = Math.hypot(
+                surfHit.point.x - lastPt[0],
+                surfHit.point.y - lastPt[1],
+                surfHit.point.z - lastPt[2]
+              );
+              if (d >= 0.28 && liveVineStroke.points.length < 64) {
+                liveVineStroke.points.push([surfHit.point.x, surfHit.point.y, surfHit.point.z]);
+                liveVineStroke.normals.push([surfHit.normal.x, surfHit.normal.y, surfHit.normal.z]);
+                const now = performance.now();
+                if (now - lastVinePreviewTimeMs >= 85 && liveVineStroke.points.length >= 2) {
+                  lastVinePreviewTimeMs = now;
+                  const existing = propsRef.current.level.terrain?.surfaceVines ?? [];
+                  refs.islandHandles?.updateSurfaceVinesInPlace?.([...existing, liveVineStroke]);
+                }
+              }
+            } else if (activeMode === 'vineErase') {
+              const now = performance.now();
+              if (now - lastStrokeTimeMs >= 55) {
+                lastStrokeTimeMs = now;
+                propsRef.current.onEraseSurfaceVinesAt?.(
+                  [surfHit.point.x, surfHit.point.y, surfHit.point.z],
+                  ringRad,
+                  false
+                );
+              }
+            }
+          } else {
+            refs.brushGroup.visible = false;
+          }
+          return;
+        }
+
         const existingCaveHover =
           !isWorldMapEdit && curBrush === 'carveCave'
             ? findExistingCaveHitOnPlane(e.clientX, e.clientY)
@@ -2208,6 +2397,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           refs.brushInnerMat.color.set(accent);
           refs.brushInnerRing.scale.setScalar(isWorldMapEdit ? 0.88 : getFalloffInnerRatio(falloff));
           refs.brushGroup.visible = true;
+          refs.brushGroup.quaternion.identity();
           refs.brushGroup.position.set(hit.x, hit.y + 0.16, hit.z);
           const displayRadius =
             !isWorldMapEdit && curBrush === 'paintRoad'
@@ -2426,6 +2616,35 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         return;
       }
 
+      if (wasMode === 'vineDraw') {
+        const stroke = liveVineStroke;
+        liveVineStroke = null;
+        if (stroke && stroke.points.length >= 1) {
+          // If the user clicked a single spot without dragging far, synthesize a short organic dab along surface tangent
+          if (stroke.points.length === 1) {
+            const p0 = new THREE.Vector3(...stroke.points[0]);
+            const n0 = new THREE.Vector3(...stroke.normals[0]).normalize();
+            const refA = Math.abs(n0.y) < 0.85 ? _upAxis : new THREE.Vector3(1, 0, 0);
+            const tang = new THREE.Vector3().crossVectors(n0, refA).normalize();
+            const span = Math.max(0.45, stroke.radius * 4.5);
+            const pA = p0.clone().addScaledVector(tang, -span);
+            const pB = p0.clone().addScaledVector(tang, span);
+            stroke.points = [
+              [pA.x, pA.y, pA.z],
+              [p0.x, p0.y, p0.z],
+              [pB.x, pB.y, pB.z],
+            ];
+            stroke.normals = [stroke.normals[0], stroke.normals[0], stroke.normals[0]];
+          }
+          propsRef.current.onCommitSurfaceVineStroke?.(stroke);
+        }
+        return;
+      }
+
+      if (wasMode === 'vineErase') {
+        return;
+      }
+
       if (wasMode === 'brush') {
         isSculptDraggingRef.current = false;
         lockedCaveFloorY = null;
@@ -2524,10 +2743,18 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
       }
-      if (e.key === 'Escape' && activeMode === 'caveDraw') {
+      if (e.key === 'Escape' && (activeMode === 'caveDraw' || activeMode === 'vineDraw')) {
+        const wasVine = activeMode === 'vineDraw';
         activeMode = 'none';
         lockedCaveFloorY = null;
-        clearLiveCavePreview();
+        liveVineStroke = null;
+        if (wasVine) {
+          sceneRefs.current?.islandHandles?.updateSurfaceVinesInPlace?.(
+            propsRef.current.level.terrain?.surfaceVines
+          );
+        } else {
+          clearLiveCavePreview();
+        }
         if (!immerseRef.current.active) controls.enabled = true;
         return;
       }
@@ -2610,10 +2837,18 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     };
 
     const onWindowBlur = () => {
-      if (activeMode === 'caveDraw') {
+      if (activeMode === 'caveDraw' || activeMode === 'vineDraw') {
+        const wasVine = activeMode === 'vineDraw';
         activeMode = 'none';
         lockedCaveFloorY = null;
-        clearLiveCavePreview();
+        liveVineStroke = null;
+        if (wasVine) {
+          sceneRefs.current?.islandHandles?.updateSurfaceVinesInPlace?.(
+            propsRef.current.level.terrain?.surfaceVines
+          );
+        } else {
+          clearLiveCavePreview();
+        }
         if (!immerseRef.current.active) controls.enabled = true;
       }
       immerseDragMode = 'none';
@@ -4075,6 +4310,9 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       .join('|');
     const curTerrainRev = level.terrain?.revision ?? 0;
     const curWorldMapRev = worldMap?.revision ?? 0;
+    const surfaceVinesSig = (level.terrain?.surfaceVines ?? [])
+      .map((s) => `${s.id}:${s.kind}:${s.points.length}:${s.radius.toFixed(2)}:${s.hangLength.toFixed(2)}`)
+      .join('|');
 
     const structKey = JSON.stringify([
       level.id,
@@ -4157,6 +4395,15 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         didInPlaceUpdate = true;
       }
 
+      if (
+        lastSurfaceVinesSigRef.current !== surfaceVinesSig &&
+        refs.islandHandles.updateSurfaceVinesInPlace
+      ) {
+        refs.islandHandles.updateSurfaceVinesInPlace(level.terrain?.surfaceVines);
+        lastSurfaceVinesSigRef.current = surfaceVinesSig;
+        didInPlaceUpdate = true;
+      }
+
       if (lastSculptAreaRef.current !== null) {
         const updated = updateIslandTerrainGeometryInPlace(
           refs.islandHandles,
@@ -4205,6 +4452,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 
     lastIslandStructKeyRef.current = structKey;
     lastCavesSigRef.current = cavesSig;
+    lastSurfaceVinesSigRef.current = surfaceVinesSig;
     lastTerrainRevRef.current = curTerrainRev;
     lastWorldMapRevRef.current = curWorldMapRev;
 
@@ -5094,6 +5342,43 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       }
       refs.entitiesContainer.add(mesh);
       refs.entityGroups.set(ent.id, mesh);
+      if (
+        (level.season === 'fall' || level.season === 'winter') &&
+        mesh.userData?.chimneyTopLocalPos instanceof THREE.Vector3
+      ) {
+        const chimneyKey = `${ent.id}:chimney`;
+        activeFxIds.add(chimneyKey);
+        let chimneyFx = refs.fxEmitters.get(chimneyKey);
+        if (!chimneyFx) {
+          chimneyFx = new FxEmitterRuntime(
+            {
+              ...createDefaultFxEmitterConfig('smoke'),
+              elevationY: 0,
+              maxParticles: 24,
+              spawnRate: 4.5,
+              lifetime: 4.2,
+              startSize: 0.35,
+              endSize: 1.85,
+              startColor: '#E2E8F0',
+              endColor: '#94A3B8',
+              speed: 0.85,
+              spreadAngle: 22,
+              gravity: 0.32,
+              turbulence: 0.55,
+            },
+            chimneyKey,
+            false
+          );
+          refs.fxEmitters.set(chimneyKey, chimneyFx);
+          refs.fxContainer.add(chimneyFx.group);
+        }
+        const chimneyWorld = (mesh.userData.chimneyTopLocalPos as THREE.Vector3)
+          .clone()
+          .multiply(mesh.scale)
+          .applyEuler(mesh.rotation)
+          .add(mesh.position);
+        chimneyFx.group.position.copy(chimneyWorld);
+      }
       if (hasVillageAnimation(mesh)) {
         refs.animatedVillageGroups.push(mesh);
       }
@@ -5102,6 +5387,17 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         const editorMechCtrl = new MechanismRuntimeController(mechRoot, ent.mechanisms);
         refs.customUpdaters.push((stepDt) => editorMechCtrl.update(stepDt));
       }
+    }
+    const existingBunting = refs.entitiesContainer.getObjectByName('VillageStreetBuntingGroup');
+    if (existingBunting) {
+      refs.entitiesContainer.remove(existingBunting);
+    }
+    const walkInRoots: THREE.Object3D[] = [];
+    refs.entityGroups.forEach((grp) => {
+      if (grp.userData?.walkInBuilding) walkInRoots.push(grp);
+    });
+    if (walkInRoots.length >= 2) {
+      refs.entitiesContainer.add(buildVillageStreetBuntingGroup(walkInRoots));
     }
     void refs.precompileObject(refs.entitiesContainer);
     refs.markShadowDirty();

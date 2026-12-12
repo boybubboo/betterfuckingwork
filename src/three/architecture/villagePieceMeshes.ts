@@ -1906,19 +1906,27 @@ export function buildVillagePieceMesh(
       glow.userData.noUvNormalize = true;
       registerGlowMesh(glow, 1.9);
 
+      // Long wooden baker's peel sliding a golden loaf out of the hot oven
+      const peelPaddle = new THREE.Mesh(sculptHandCraftedBox(0.32, 0.03, 0.38, 2, 1, 2, seed + 3, 0.006), warmTimberMat);
+      peelPaddle.position.set(0.04, 1.01, 0.58);
+      const peelHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.028, 0.85, 7).rotateX(Math.PI / 2), trimWoodMat);
+      peelHandle.position.set(0.04, 1.01, 1.12);
       const breadMat = new THREE.MeshStandardMaterial({ color: '#D98E38', roughness: 0.78 });
+      const peelLoaf = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), breadMat);
+      peelLoaf.scale.set(1.2, 0.65, 1.05);
+      peelLoaf.position.set(0.04, 1.08, 0.58);
       const loaf = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), breadMat);
       loaf.scale.set(1.3, 0.65, 0.9);
       loaf.position.set(-0.34, 1.02, 0.54);
       group.userData.chimneyTopLocalY = 2.2;
-      group.add(base, dome, flue, mouth, glow, loaf);
+      group.add(base, dome, flue, mouth, glow, peelPaddle, peelHandle, peelLoaf, loaf);
       return true;
     }
 
     case 'bakeryDisplayRack': {
       // Tiered wooden bakery display shelves filled with golden loaves, baguettes & flour sacks
       for (const px of [-0.68, 0.68]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.32, 0.56), trimWoodMat);
+        const leg = new THREE.Mesh(sculptHandCraftedBox(0.09, 1.32, 0.56, 1, 4, 2, seed + px, 0.008), trimWoodMat);
         leg.position.set(px, 0.66, 0);
         group.add(leg);
       }
@@ -1926,7 +1934,7 @@ export function buildVillagePieceMesh(
       const breadMat2 = new THREE.MeshStandardMaterial({ color: '#C2742B', roughness: 0.78 });
       for (let s = 0; s < 3; s++) {
         const sy = 0.34 + s * 0.42;
-        const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.06, 0.54), warmTimberMat);
+        const shelf = new THREE.Mesh(sculptHandCraftedBox(1.42, 0.06, 0.54, 4, 1, 2, seed + s, 0.008), warmTimberMat);
         shelf.position.set(0, sy, 0);
         group.add(shelf);
         for (let l = 0; l < 4; l++) {
@@ -1952,7 +1960,7 @@ export function buildVillagePieceMesh(
       ];
       for (let b = 0; b < binSpecs.length; b++) {
         const spec = binSpecs[b];
-        const binBox = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.18, 0.76), weatheredOakMat);
+        const binBox = new THREE.Mesh(sculptHandCraftedBox(0.34, 0.18, 0.76, 2, 1, 3, seed + b, 0.008), weatheredOakMat);
         binBox.position.set(spec.x, 0.82, 0.06);
         binBox.rotation.x = 0.24;
         group.add(binBox);
@@ -1972,7 +1980,7 @@ export function buildVillagePieceMesh(
     }
 
     case 'butcherCounterBlock': {
-      // Heavy end-grain chopping block, steel cleaver, overhead hanging rack with cured sausages & meats
+      // Heavy end-grain chopping block, steel cleaver, overhead hanging rack with plump curved sausages & hams
       const table = new THREE.Mesh(sculptHandCraftedBox(1.52, 0.82, 0.76, 5, 2, 2, seed, 0.012), warmTimberMat);
       table.position.y = 0.41;
       const topBlock = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.22, 10), new THREE.MeshStandardMaterial({ color: '#DFBE94', roughness: 0.75 }));
@@ -1984,7 +1992,7 @@ export function buildVillagePieceMesh(
 
       // Overhead sausage hanging rail
       for (const px of [-0.68, 0.68]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.08), ironMat);
+        const post = new THREE.Mesh(sculptHandCraftedBox(0.08, 0.85, 0.08, 1, 3, 1, seed + px, 0.006), ironMat);
         post.position.set(px, 1.24, -0.24);
         group.add(post);
       }
@@ -1992,23 +2000,24 @@ export function buildVillagePieceMesh(
       hookBar.position.set(0, 1.64, -0.24);
       group.add(hookBar);
       const meatMat = new THREE.MeshStandardMaterial({ color: '#8C2D28', roughness: 0.62 });
-      for (let m = 0; m < 5; m++) {
-        const link = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.055, 0.34, 7), meatMat);
-        link.position.set(-0.46 + m * 0.23, 1.42, -0.24);
+      for (let m = 0; m < 6; m++) {
+        const link = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.22, 4, 8), meatMat);
+        link.position.set(-0.5 + m * 0.2, 1.42, -0.24);
+        link.rotation.z = (m % 2 === 0 ? 1 : -1) * 0.06;
         group.add(link);
       }
       return true;
     }
 
     case 'apothecaryPotionShelf': {
-      // Multi-shelf apothecary cabinet glowing with colorful glass potion bottles & mortar
-      const cabinet = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.84, 0.48), trimWoodMat);
+      // Multi-shelf apothecary cabinet with hand-hewn wood, glowing glass potion bottles & Bunsen burner stand
+      const cabinet = new THREE.Mesh(sculptHandCraftedBox(1.5, 1.84, 0.48, 4, 5, 2, seed, 0.012), trimWoodMat);
       cabinet.position.y = 0.92;
       group.add(cabinet);
       const potionColors = ['#10B981', '#38BDF8', '#A855F7', '#F43F5E', '#F59E0B', '#EC4899'];
       for (let row = 0; row < 4; row++) {
         const sy = 0.36 + row * 0.38;
-        const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.05, 0.5), warmTimberMat);
+        const shelf = new THREE.Mesh(sculptHandCraftedBox(1.42, 0.05, 0.5, 4, 1, 2, seed + row, 0.008), warmTimberMat);
         shelf.position.set(0, sy - 0.1, 0.04);
         group.add(shelf);
         for (let b = 0; b < 6; b++) {
@@ -2028,6 +2037,26 @@ export function buildVillagePieceMesh(
           group.add(bottle);
         }
       }
+      // Side Bunsen burner + brass tripod heating a bubbling cobalt glass retort flask
+      const burnerStand = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.04, 8), brassMat);
+      burnerStand.position.set(0.95, 0.02, 0.1);
+      const burnerTube = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.22, 8), brassMat);
+      burnerTube.position.set(0.95, 0.14, 0.1);
+      const flame = new THREE.Mesh(
+        new THREE.ConeGeometry(0.036, 0.11, 8),
+        new THREE.MeshStandardMaterial({ color: '#38BDF8', emissive: '#0EA5E9', emissiveIntensity: 2.2, roughness: 0.2 })
+      );
+      flame.position.set(0.95, 0.3, 0.1);
+      flame.userData.noUvNormalize = true;
+      registerGlowMesh(flame, 1.5);
+      const retort = new THREE.Mesh(
+        new THREE.SphereGeometry(0.11, 10, 8),
+        new THREE.MeshStandardMaterial({ color: '#A855F7', emissive: '#7E22CE', emissiveIntensity: 1.1, roughness: 0.15 })
+      );
+      retort.position.set(0.95, 0.44, 0.1);
+      retort.userData.noUvNormalize = true;
+      registerGlowMesh(retort, 1.1);
+      group.add(burnerStand, burnerTube, flame, retort);
       return true;
     }
 

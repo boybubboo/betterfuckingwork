@@ -1229,19 +1229,23 @@ export class PostProcessingPipeline {
     sunLight: THREE.DirectionalLight | null;
   } {
     const cfg = resolvePostProcessingConfig(config);
-    const masterPostOn = Boolean(cfg.enabled);
+    const isIOS = isIOSDevice();
+    // On iOS Safari/WebKit, offscreen HDR RenderPipeline passes (scenePass + depth + 5-mip Bloom chain + ray-marched fog)
+    // consume >150MB of GPU memory and trigger Jetsam tab crashes on large open-world scenes.
+    // Bypassing the offscreen pipeline renders directly to the swapchain with native AgX tone mapping & scene fog.
+    const masterPostOn = !isIOS && Boolean(cfg.enabled);
     const bloomRequested = masterPostOn && Boolean(cfg.bloomEnabled) && cfg.bloomIntensity > 0.001;
     const vignetteOn = masterPostOn && (cfg.vignetteEnabled ?? true) && cfg.vignette > 0.001;
     const ssrRequested =
       masterPostOn &&
-      !isIOSDevice() &&
+      !isIOS &&
       !this.ssrFailed &&
       !PostProcessingPipeline.ssrGloballyUnsupported &&
       Boolean(cfg.ssrEnabled) &&
       (cfg.ssrIntensity ?? 0.65) > 0.001;
     const gtaoRequested =
       masterPostOn &&
-      !isIOSDevice() &&
+      !isIOS &&
       !this.gtaoFailed &&
       !PostProcessingPipeline.gtaoGloballyUnsupported &&
       Boolean(cfg.gtaoEnabled) &&
@@ -1262,7 +1266,7 @@ export class PostProcessingPipeline {
     const ssgiRequested = false;
     const traaRequested =
       masterPostOn &&
-      !isIOSDevice() &&
+      !isIOS &&
       !this.traaFailed &&
       !PostProcessingPipeline.traaGloballyUnsupported &&
       !ssrRequested &&
@@ -1273,21 +1277,21 @@ export class PostProcessingPipeline {
     const dofRequested = false;
     const lutRequested =
       masterPostOn &&
-      !isIOSDevice() &&
+      !isIOS &&
       !this.lutFailed &&
       !PostProcessingPipeline.lutGloballyUnsupported &&
       Boolean(cfg.lutEnabled) &&
       (cfg.lutIntensity ?? 0.38) > 0.001;
     const sharpenRequested =
       masterPostOn &&
-      !isIOSDevice() &&
+      !isIOS &&
       !this.sharpenFailed &&
       !PostProcessingPipeline.sharpenGloballyUnsupported &&
       Boolean(cfg.sharpenEnabled) &&
       (cfg.sharpenStrength ?? 0.38) > 0.01;
     const caRequested =
       masterPostOn &&
-      !isIOSDevice() &&
+      !isIOS &&
       !this.caFailed &&
       !PostProcessingPipeline.caGloballyUnsupported &&
       Boolean(cfg.chromaticAberrationEnabled) &&
@@ -1296,27 +1300,29 @@ export class PostProcessingPipeline {
     const godRaysOn =
       masterPostOn && Boolean(cfg.godRaysEnabled) && (cfg.godRaysIntensity ?? 0.52) > 0.001;
     const volFogOn =
+      !isIOS &&
       (volumetricFog?.enabled ?? cfg.volumetricFogEnabled ?? true) &&
       (volumetricFog?.density ?? cfg.volumetricFogDensity ?? 1.0) > 0.005;
     const anyEffectActive =
-      volFogOn ||
-      (masterPostOn &&
-        (bloomRequested ||
-          cfg.lensFlareEnabled ||
-          cfg.colorGradingEnabled ||
-          vignetteOn ||
-          ssrRequested ||
-          gtaoRequested ||
-          traaRequested ||
-          taauRequested ||
-          fsr1Requested ||
-          ssgiRequested ||
-          sssRequested ||
-          dofRequested ||
-          lutRequested ||
-          sharpenRequested ||
-          caRequested ||
-          godRaysOn));
+      !isIOS &&
+      (volFogOn ||
+        (masterPostOn &&
+          (bloomRequested ||
+            cfg.lensFlareEnabled ||
+            cfg.colorGradingEnabled ||
+            vignetteOn ||
+            ssrRequested ||
+            gtaoRequested ||
+            traaRequested ||
+            taauRequested ||
+            fsr1Requested ||
+            ssgiRequested ||
+            sssRequested ||
+            dofRequested ||
+            lutRequested ||
+            sharpenRequested ||
+            caRequested ||
+            godRaysOn)));
     return {
       cfg,
       masterPostOn,

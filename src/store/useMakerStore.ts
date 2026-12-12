@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActionRegistry,
+  buildMedievalDemoVillageLevel,
   buildUnpopulatedFloatingIslandLevel,
   createBlankLevel,
   createEntity,
@@ -103,6 +104,7 @@ import type {
   StudioTheme,
   StylizedCanopyConfig,
   SurfaceTextureSettings,
+  SurfaceVineStroke,
   TerrainBrush,
   TerrainBrushFalloff,
   TerrainBrushOptions,
@@ -152,6 +154,7 @@ import {
 } from '../three/architecture/buildingBlocks';
 
 import { publishLivePlayerTelemetry } from './liveTelemetry';
+import { clearSavedPlayProgress } from '../utils/world/worldMapFog';
 export {
   getLivePlayerTelemetry,
   publishLivePlayerTelemetry,
@@ -2383,6 +2386,102 @@ export function useMakerStore() {
     [updateLevel]
   );
 
+  const addSurfaceVineStroke = useCallback(
+    (stroke: SurfaceVineStroke) => {
+      if (!stroke.points || stroke.points.length < 2) return;
+      updateLevel(
+        stroke.kind === 'gnarledRoot' || stroke.kind === 'mossyRoot'
+          ? 'paint roots'
+          : 'paint vines',
+        (lvl) => {
+          const base = lvl.terrain ?? createInitialTerrain();
+          const prev = base.surfaceVines ?? [];
+          return {
+            ...lvl,
+            terrain: {
+              ...base,
+              surfaceVines: [...prev, stroke],
+            },
+          };
+        },
+        true
+      );
+    },
+    [updateLevel]
+  );
+
+  const eraseSurfaceVinesAt = useCallback(
+    (point: [number, number, number], radius: number, recordUndo = false) => {
+      const rSq = Math.max(0.25, radius) * Math.max(0.25, radius);
+      updateLevel(
+        'erase vines & roots',
+        (lvl) => {
+          const base = lvl.terrain ?? createInitialTerrain();
+          const prev = base.surfaceVines ?? [];
+          if (prev.length === 0) return lvl;
+          const next = prev.filter((stroke) => {
+            for (const [px, py, pz] of stroke.points) {
+              const dx = px - point[0];
+              const dy = py - point[1];
+              const dz = pz - point[2];
+              if (dx * dx + dy * dy + dz * dz <= rSq) {
+                return false;
+              }
+            }
+            return true;
+          });
+          if (next.length === prev.length) return lvl;
+          return {
+            ...lvl,
+            terrain: {
+              ...base,
+              surfaceVines: next,
+            },
+          };
+        },
+        recordUndo
+      );
+    },
+    [updateLevel]
+  );
+
+  const undoLastSurfaceVineStroke = useCallback(() => {
+    updateLevel(
+      'remove last vine/root stroke',
+      (lvl) => {
+        const base = lvl.terrain ?? createInitialTerrain();
+        const prev = base.surfaceVines ?? [];
+        if (prev.length === 0) return lvl;
+        return {
+          ...lvl,
+          terrain: {
+            ...base,
+            surfaceVines: prev.slice(0, -1),
+          },
+        };
+      },
+      true
+    );
+  }, [updateLevel]);
+
+  const clearSurfaceVines = useCallback(() => {
+    updateLevel(
+      'clear painted vines & roots',
+      (lvl) => {
+        const base = lvl.terrain ?? createInitialTerrain();
+        if (!base.surfaceVines || base.surfaceVines.length === 0) return lvl;
+        return {
+          ...lvl,
+          terrain: {
+            ...base,
+            surfaceVines: [],
+          },
+        };
+      },
+      true
+    );
+  }, [updateLevel]);
+
   const erodeAllMountains = useCallback(
     (strength = 0.9) => {
       updateLevel(
@@ -3183,13 +3282,15 @@ export function useMakerStore() {
 
   const loadDemoFloatingIslandWorld = useCallback(() => {
     if (!currentProject) return;
-    const demoLevel = buildUnpopulatedFloatingIslandLevel(currentLevel?.id ?? uid());
+    const demoLevel = buildMedievalDemoVillageLevel(uid());
     const demoWm = ensureWorldMapForProject({
       ...currentProject,
       worldMap: undefined,
       levels: [demoLevel],
     });
-    updateProject('load demo floating island world', (proj) => ({
+    clearSavedPlayProgress(currentProject.id);
+    setPlayFromPoint(null);
+    updateProject('load demo medieval village world', (proj) => ({
       ...proj,
       worldMap: demoWm,
       levels: [demoLevel],
@@ -3199,12 +3300,12 @@ export function useMakerStore() {
     setSelectedWaterBodyId(null);
     setSelectedCaveId(null);
     setSelectedRoadId(null);
-    setWorldEditorScope('worldMap');
-    setWorldViewMode('2d');
+    setWorldEditorScope(demoLevel.id);
+    setWorldViewMode('3d');
     setSelectedWorldLandCode(demoWm.regions[0]?.code ?? null);
     setWorldMapBrushMode('terrain');
     setActiveWorldDomain('select');
-  }, [currentLevel, currentProject, updateProject]);
+  }, [currentProject, updateProject]);
 
   const addEntity = useCallback(
     (
@@ -5304,6 +5405,10 @@ export function useMakerStore() {
     deleteCurrentLevel,
     applyBrush,
     commitCaveStroke,
+    addSurfaceVineStroke,
+    eraseSurfaceVinesAt,
+    undoLastSurfaceVineStroke,
+    clearSurfaceVines,
     erodeAllMountains,
     resetTerrain,
     addEntity,

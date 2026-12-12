@@ -51,6 +51,7 @@ import {
 import { buildSurfaceDetailStrokeMesh } from './architecturalElements';
 import { buildMiniVillagerFigure } from '../procedural/rpgBuildings';
 import type { CustomModelInstance } from '../rendering/gltfAssetManager';
+import { applyBotwStyleToObject } from '../rendering/botwStyleUtils';
 import type { WalkInBuildingSpec } from '../../utils/terrain';
 import { AudioEngine } from '../../utils/audio/audio';
 
@@ -7922,7 +7923,10 @@ export class PlayerBuildingRuntime {
       }
     }
     entry.mesh.traverse((child) => {
-      if (child !== entry.mesh && child.userData?.isStylizedVfx) {
+      if (
+        child !== entry.mesh &&
+        (child.userData?.isStylizedVfx || (child as THREE.InstancedMesh).isInstancedMesh)
+      ) {
         protectedRoots.add(child);
       }
     });
@@ -8060,7 +8064,15 @@ export class PlayerBuildingRuntime {
 
       entry.mesh.traverse((child) => {
         const mesh = child as THREE.Mesh;
-        if (!mesh.isMesh || Array.isArray(mesh.material) || !mesh.material || !mesh.geometry) return;
+        if (
+          !mesh.isMesh ||
+          (mesh as THREE.InstancedMesh).isInstancedMesh ||
+          Array.isArray(mesh.material) ||
+          !mesh.material ||
+          !mesh.geometry
+        ) {
+          return;
+        }
         if (!batchWholeEntry && isInsideProtected(mesh)) return;
         const posAttr = mesh.geometry.getAttribute('position');
         if (!posAttr || posAttr.count === 0) return;
@@ -8225,6 +8237,19 @@ export class PlayerBuildingRuntime {
         this.staticBatchGroup.add(batchMesh);
       } else {
         this.staticOpaqueBundle.add(batchMesh);
+      }
+    });
+
+    applyBotwStyleToObject(this.staticOpaqueBundle, 'softFantasy', {
+      rimStrengthScale: 0.72,
+      shadowLiftScale: 0.85,
+    });
+    this.entries.forEach((entry) => {
+      if (entry.mesh.visible) {
+        applyBotwStyleToObject(entry.mesh, 'softFantasy', {
+          rimStrengthScale: 0.72,
+          shadowLiftScale: 0.85,
+        });
       }
     });
   }

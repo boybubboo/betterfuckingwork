@@ -315,7 +315,7 @@ export function formatRpgGuideSection(guide?: RpgPromptGuide | null): string {
   if (guide.scenario && guide.scenario !== 'auto') {
     const scenarioMap: Record<RpgScenarioPreset, string> = {
       auto: 'Detailed isometric RPG scene with full-sized walk-in enterable buildings, automatic Close interior/cave camera, stone arch & rope bridges, and living village cast.',
-      medievalVillage: 'Medieval Nottingham Village: FULL-SIZED walk-in Tavern (hinged front door, intact pitched roof with dormer windows, automatic Close interior camera when walking inside, fireplace, bar, bartender, seated patrons, upstairs inn loft, wall lanterns, framed wall pictures & wooden floors), FULL-SIZED walk-in Blacksmith (red-hot forge, anvil, blacksmith hammering glowing metal with flying sparks), river Watermill & Sawmill, hilltop Windmill, bustling Market Stalls, Crossroads signpost, tethered horses outside the tavern, enclosed distressed organic wood fence pens keeping chickens and cows/pigs, hanging lamp posts, villagers walking the road, villager raking yard, stone arch river bridge at (0, -14), peak-to-peak rope bridge, and multi-room torchlit Mountain Cave.',
+      medievalVillage: 'Medieval Storybook Village (Ghibli & hand-painted fantasy style): Multi-tiered 3-layer FULL-SIZED walk-in buildings (stone plinth base, warm peeled-plaster middle wall with friendly beveled 3D timber framing, overhanging jettied upper story on curved knee-braces, flared concave skirt roofs bowing wide at the eaves in plum/terracotta/mossy slate with 3D tiles, recessed diamond windows, flower boxes, climbing ivy, barrels, apple handcarts, carved hanging signs, bunting banners & chimney smoke) — include Tavern, Blacksmith, Bakery, Butcher, Apothecary, Greengrocer, Cottages, and a Storybook Village Watchtower strictly on dry elevated land well clear of rivers; plus riverbank Watermill, hilltop Windmill, Market Stalls, Crossroads signpost, tethered horses, fenced livestock, hanging lamp posts, villagers, stone arch river bridge at (0, -14), peak rope bridge, warm golden-hour sunlight (#fff0d4) with cool blue-violet shadows, and multi-room torchlit Mountain Cave.',
       jungleRuins: 'Overgrown Jungle Ruins: lush tropical banyan & palm trees with hanging vines (NO pine or oak trees!), exotic giant monstera & fern plants, mossy walk-in stone temple sanctum, humid mist & fog, and a wooden slat rope bridge spanning across a deep water river gorge between two elevated jungle banks.',
       deepWoodedForest: 'Deep Wooded Forest: dense towering canopy hiding the sky (with automatic camera zoom when foliage obscures view), hidden magic glowing inside hollow trees & full-sized walk-in forest cottages (auto Close view inside), weathered stone & river-spanning bridges.',
       stoneTemple: 'Ancient Stone Temple: full-sized walk-in vine-draped stone temple sanctum with hinged sanctuary doors, intact roof & automatic Close interior camera, wall lanterns, framed bas-relief murals, benches, rune puzzles, detailed stone altar & guardians.',
@@ -448,13 +448,20 @@ CONSTRUCTION RULES & CAPABILITIES (READ CAREFULLY):
 5. COMPLEX HARD-SURFACE CUTOUTS (GUNS, TRIGGER GUARDS, KEYHOLES, SLOTS, ARCHED WINDOWS):
    - Combine tapered/bent primitives & "lathe" barrels with optional cutter parts marked "isCutter": true and "cutTargets": ["PartName"] — the engine automatically boolean-subtracts "isCutter" volumes out of those target parts!
 6. Thin strings, wires, sights, blades, triggers can go down to 0.01m ("dimensions": [0.01..3, 0.01..3, 0.01..3]).
+7. STORYBOOK ARCHITECTURE STANDARD (MANDATORY whenever category === "building" or the user asks for any house, cottage, tavern, shop, tower, bakery, blacksmith, inn, mill, or fantasy building):
+   - NEVER build a building as a single flat textured box! Build rich, multi-tiered, stylized storybook architecture inspired by Ghibli and hand-painted 3D fantasy environments using 14 to 26 modular high-relief parts:
+   - LAYER 1 (Stone Plinth Base): Start with a slightly wider irregular stone plinth foundation ("materialId": "randomCobble" or "hewnStone", soft bevel 0.1..0.18, muted mossy stone "#8D8A7E") anchored with 1-2 mossy corner boulders ("sdfBlob").
+   - LAYER 2 (Middle Timber-Framed Plaster Wall): Warm cream/ochre chalky plaster ("materialId": "wattlePlaster", "#EAE0CE" / "#EFE4CE") wrapped with REAL protruding 3D friendly beveled wooden beams, corner posts, and diagonal cross-bracing ("beamLarge" / "beamSmall" / "plank", "materialId": "timberPlank", warm caramel oak "#8D5B34", "bevel": 0.14..0.24 — NEVER flat planes or harsh black lines).
+   - LAYER 3 (Overhanging Jettied Upper Story): Make the upper story jut outward wider than the ground wall (+0.2..0.4m per side) supported underneath by angled 3D wooden knee-braces ("beamSmall" tilted 35..45 deg).
+   - FLARED "SKIRT" ROOFTOP: Give the roof a steep A-frame pitch whose lower eaves bow outward like a wide flared skirt (stack a steep upper "roofAFrame" above wider gentler-pitched flaring "roofSlope" skirt eaves with thick overhanging bargeboards and exposed under-eave rafters). Vary roof colors across muted plum ("#6A4B6E"), warm terracotta ("#B85A3F"), or mossy slate ("#4E626B") using "clayTile", "crackedSlate", or "woodShingle".
+   - WINDOWS & PERIMETER STORYTELLING: Add recessed glowing leaded-style window panes ("emissive": "#FFB347"), wooden shutters, jutting flower boxes, a stone chimney with rim cap, plus perimeter life such as a leaning wooden ladder, a turned "lathe" barrel, a carved hanging wooden shop sign, or climbing ivy drape ("sdfBlob" / "splineTube", "#4E7A38").
 
 {
-  "name": string (short asset title, e.g. "Recurved Hunter Bow"),
+  "name": string (short asset title, e.g. "Recurved Hunter Bow" or "Storybook Timber Cottage"),
   "category": "prop" | "scenery" | "building",
   "summary": string,
   "attachBodyPart": null | "rightHand" | "leftHand" | "head" | "back" | "hips",
-  "parts": [ (1 to 16 parts centered around X=0, Z=0, base near Y=0)
+  "parts": [ (1 to 26 parts centered around X=0, Z=0, base near Y=0; use 14..26 parts for multi-tiered buildings!)
     {
       "name": string,
       "shape": "splineTube" | "lathe" | "sdfBlob" | "cube" | "halfCube" | "sphere" | "hemisphere" | "cylinder" | "cone" | "capsule" | "torus" | "wedge" | "arch" | "prism" | "plank" | "beamLarge" | "beamSmall" | "stairs" | "pillar" | "fence" | "roofAFrame" | "roofSlope",
@@ -502,7 +509,7 @@ CONSTRUCTION RULES & CAPABILITIES (READ CAREFULLY):
       },
       "isCutter": boolean (optional; set true to boolean-subtract this volume from cutTargets or overlapping solid parts!),
       "cutTargets": [string] (optional list of part names to carve when isCutter is true),
-      "materialId": null | "hewnStone" | "sandstone" | "randomCobble" | "timberPlank" | "roundLogs" | "rustedIron" | "clayTile" | "thatchedStraw",
+      "materialId": null | "hewnStone" | "sandstone" | "randomCobble" | "crackedSlate" | "masonryBrick" | "wattlePlaster" | "timberPlank" | "roundLogs" | "weatheredSlats" | "rustedIron" | "clayTile" | "woodShingle" | "thatchedStraw",
       "color": "#RRGGBB",
       "roughness": number (0.08..0.95),
       "metalness": number (0..1),
@@ -1050,25 +1057,29 @@ The engine supports ANY roguelike scenario (not just classic stone crypts!):
       if (snapshot?.gameplayMode === 'rpg') {
         return `TARGET SCHEMA (Detailed Isometric RPG Director — Full-Sized Walk-In Buildings with Close Interior/Cave Camera, Chamfered Stone Arch & Peak Rope Bridges, Living Medieval Nottingham Villages, Multi-Room Mountain Caves, Jungle Ruins, Recruited Companions & Sword/Arrow/Magic Combat):
 CRITICAL QUALITY-CONTROL RULES FOR ISOMETRIC RPG WORLDS:
-1. FULL-SIZED WALK-IN ENTERABLE BUILDINGS & CLOSE INTERIOR CAMERA (ROOFS REMAIN INTACT):
-   - Every building ("tavern", "blacksmith", "cottage", "shrine", "temple", "scifiBuilding", "modernBuilding") is a large, full-sized walk-in structure (always set "scale" between 1.0 and 1.25, NEVER < 1.0!) where the player can walk to the front door, press E (Use) to swing the door open, and step inside. The roof stays intact while the camera automatically glides into the closer "Close" view inside buildings and multi-room mountain caves.
-   - All walk-in buildings feature chamfered stone corner quoins, half-timber X-bracing, pitched roofs with dormers, wooden/flagstone plank floors, glowing wall lanterns, paned windows, framed wall pictures/paintings, dining tables, and benches.
-   - "tavern" includes a roaring stone fireplace, long bar counter with a bartender behind the bar, multiple tables with seated patrons holding mugs, and stairs leading to an upstairs inn loft with beds.
-   - "blacksmith" includes a red-hot coal forge, iron anvil with glowing hot metal, and an animated blacksmith hammering the metal with flying sparks!
+1. MULTI-TIERED STYLIZED STORYBOOK ARCHITECTURE (GHIBLI & HAND-PAINTED 3D FANTASY STANDARD):
+   - Every village building ("tavern", "blacksmith", "bakery", "butcher", "apothecary", "greengrocer", "cottage", "watchtower", "shrine", "temple", "scifiBuilding", "modernBuilding") is a full-sized walk-in structure (always set "scale" between 1.0 and 1.25, NEVER < 1.0!) where the player can open the front door with E and walk inside beneath intact roofs with automatic Close interior camera.
+   - Our engine renders every village building in 3 rich structural layers: a wider mossy stone plinth base, a middle warm cream/ochre peeled-plaster wall with friendly beveled 3D timber beams & cross-bracing, and an overhanging jettied upper story on curved 3D wooden knee-braces — topped by a steep concave flared "skirt" roof bowing wider at the eaves with chunky 3D tiles (varied across muted plum, warm terracotta, and mossy slate), curved bargeboards, exposed rafters, recessed diamond windows with shutters & flower boxes, climbing 3D ivy, mossy boulders, leaning ladders, stacked barrels, apple handcarts, carved hanging signs (mug, boot, fish), street bunting banners, and rising chimney smoke puffs!
+   - Mix diverse village building kinds ("tavern", "blacksmith", "bakery", "butcher", "apothecary", "greengrocer", "cottage", plus a "watchtower" overlooking the avenue!) so the town feels genuinely handcrafted and alive.
+   - "tavern" includes a roaring stone fireplace, long bar counter with bartender, seated patrons holding mugs, and stairs to an upstairs inn loft.
+   - "blacksmith" includes a red-hot coal forge, iron anvil with glowing hot metal, and an animated blacksmith hammering with flying sparks!
    - If the user asks for a modern or sci-fi building, use "modernBuilding" or "scifiBuilding" at full walk-in scale (>= 1.0).
-2. REAL WATER RIVER GORGE, CHAMFERED STONE ARCH BRIDGE & PEAK-TO-PEAK ROPE BRIDGE:
-   - The emerald river gorge runs cleanly along z = -14 between the South Village Plateau (z > -7) and the North Highlands (z < -21), with lush greenery, hedgerows, rocks, and cattails right up to the water edge (no sandy beach).
-   - For medieval/coastal villages, place a "stoneArchBridge" across the river at (x: 0, z: -14) with "rotationDeg": 0, and place a "ropeBridge" between the twin crags at (x: -32, z: -33) with "rotationDeg": 0. For "jungleRuins", place "ropeBridge" at (x: 0, z: -14) across the river gorge. Keep buildings out of the river channel (z between -20 and -8).
-3. LIVING MEDIEVAL VILLAGE & NOTTINGHAM LANDMARKS:
-   - For any village scene, always include:
+2. STRICT DRY-LAND GROUNDING, REAL WATER RIVER GORGE & BRIDGES (NEVER PUT BUILDINGS IN WATER!):
+   - STRICT WATER AVOIDANCE: Houses, cottages, taverns, shops, blacksmiths, bakeries, butchers, apothecaries, greengrocers, shrines, and watchtowers MUST NEVER be placed in or overlapping rivers, lakes, ponds, or ocean! Keep every building centered strictly on dry, elevated land at least 14m clear of the river gorge channel (z MUST be >= -4 or <= -24; NEVER place buildings in z between -23 and -5!).
+   - ONLY bridges ("stoneArchBridge", "ropeBridge") span water, and "watermill" sits on the dry riverbank edge with its wheel dipping into the current.
+   - For medieval/coastal villages, place a "stoneArchBridge" across the river at (x: 0, z: -14) with "rotationDeg": 0, and place a "ropeBridge" between the twin crags at (x: -32, z: -33) with "rotationDeg": 0. For "jungleRuins", place "ropeBridge" at (x: 0, z: -14).
+3. LIVING STORYBOOK VILLAGE & ENVIRONMENTAL STORYTELLING:
+   - For any village scene, include a lively mix of:
+     * "watchtower" on dry ground overlooking the main village street / town square
      * "crossroadsSignpost" near the village forest approach (e.g. x: -3.2, z: 31)
      * "tetheredHorses" right outside the tavern (e.g. x: -8.2, z: 18.8)
      * "marketStall" awnings flanking the village square (e.g. x: -6.8, z: 22 and x: 6.8, z: 22)
-     * "watermill" along the riverbank (e.g. x: 23, z: -5.5) and "windmill" on a rise (e.g. x: 28, z: 28)
+     * "watermill" on the dry riverbank (e.g. x: 23, z: -5.5) and "windmill" on a dry hillside rise (e.g. x: 28, z: 28)
      * Enclosed distressed split-rail "fence" pens surrounding wandering "chicken" props and "pastureCow" / "pasturePig" livestock
      * "hangingLampPost" props lining the village approach road & river bridge
-     * "rakingVillager" raking leaves in a cottage yard, "roadVillager" friendly villagers strolling along the road, "villageDog" friendly dogs trotting and barking in the village, and "freePastureHorse" wandering un-tethered near the pasture/riverbank outside fenced pens
-4. BIOME-ACCURATE FLORA, LUSH UNDERGROWTH & ATMOSPHERE:
+     * "rakingVillager" raking leaves, "roadVillager" strolling villagers, "villageDog" trotting dogs, and "freePastureHorse" wandering in the pasture
+4. GOLDEN-HOUR STORYBOOK LIGHTING & BIOME-ACCURATE FLORA:
+   - For villages & sunlit fantasy scenes (unless night/storm/cave is requested), set "sky": "golden" so warm golden-hour sunlight (#fff0d4) pairs with cool sky-blue hemisphere fill (#8ecae6 sky / #4a5d3f ground bounce) and keeps shadows rich blue-violet rather than muddy black.
    - If the user asks for "jungleRuins" (or tropical/jungle): use "biome": "swamp", "sky": "mist" (or "golden"), "weather": "fireflies" (or "rain"), "fogDensity": 0.045, and populate ONLY "tropicalTree" (with hanging vines), "exoticPlant", "fern", "stonePillar", "ropeBridge", and "weatheredStonePath" — NEVER pine or oak trees on a sunny blue-sky island!
    - If the user asks for "deepWoodedForest": use "biome": "forest", "sky": "mist" or "night", "fogDensity": 0.055, and include "hollowMagicTree", "cottage", "hangingLampPost", "fern", and "weatheredStonePath".
 
@@ -1096,20 +1107,20 @@ CRITICAL QUALITY-CONTROL RULES FOR ISOMETRIC RPG WORLDS:
       }
     ]
   },
-  "buildings": [ (1 to 6 FULL-SIZED walk-in enterable buildings: tavern with bartender/patrons/inn loft, blacksmith with hammering smith & flying sparks, cottage, shrine/temple, sci-fi command outpost, or modern lodge)
+  "buildings": [ (1 to 8 FULL-SIZED walk-in storybook buildings strictly on dry land: tavern, blacksmith, bakery, butcher, apothecary, greengrocer, cottage, watchtower, shrine/temple, sci-fi command outpost, or modern lodge)
     {
       "name": string,
-      "kind": "tavern" | "blacksmith" | "cottage" | "shrine" | "temple" | "scifiBuilding" | "modernBuilding" | "interiorCottage" | "interiorTavern" | "interiorCave",
+      "kind": "tavern" | "blacksmith" | "bakery" | "butcher" | "apothecary" | "greengrocer" | "cottage" | "watchtower" | "shrine" | "temple" | "scifiBuilding" | "modernBuilding" | "interiorCottage" | "interiorTavern" | "interiorCave",
       "x": number (-45..45),
-      "z": number (-45..35),
+      "z": number (-45..35, NEVER in river gorge -23..-5!),
       "rotationDeg": number (-180..180),
       "scale": number (1.0..1.25)
     }
   ],
-  "propsAndFlora": [ (12 to 32 detailed organic props: stone arch river bridge, peak rope bridge with broken slats, watermill, windmill, market stalls, crossroads signpost, distressed wood rail fences enclosing chickens & pasture cows/pigs, tethered tavern horses, hanging lamp posts, villager raking yard, strolling road villagers, village stone well, weathered stone paths, tropical trees with vines, exotic plants, hollow magic trees, volumetric lanterns, rune puzzles)
+  "propsAndFlora": [ (12 to 32 detailed organic props: stone arch river bridge, peak rope bridge with broken slats, storybook watchtower, watermill, windmill, market stalls, crossroads signpost, distressed wood rail fences enclosing chickens & pasture cows/pigs, tethered tavern horses, hanging lamp posts, villager raking yard, strolling road villagers, village stone well, weathered stone paths, tropical trees with vines, exotic plants, hollow magic trees, volumetric lanterns, rune puzzles)
     {
       "name": string,
-      "kind": "stoneArchBridge" | "ropeBridge" | "watermill" | "windmill" | "marketStall" | "crossroadsSignpost" | "fence" | "well" | "chicken" | "pastureCow" | "pasturePig" | "freePastureHorse" | "tetheredHorses" | "villageDog" | "hangingLampPost" | "rakingVillager" | "roadVillager" | "tropicalTree" | "exoticPlant" | "fern" | "hollowMagicTree" | "lantern" | "stonePillar" | "weatheredStonePath" | "runePuzzle",
+      "kind": "stoneArchBridge" | "ropeBridge" | "watchtower" | "watermill" | "windmill" | "marketStall" | "crossroadsSignpost" | "fence" | "well" | "chicken" | "pastureCow" | "pasturePig" | "freePastureHorse" | "tetheredHorses" | "villageDog" | "hangingLampPost" | "rakingVillager" | "roadVillager" | "tropicalTree" | "exoticPlant" | "fern" | "hollowMagicTree" | "lantern" | "stonePillar" | "weatheredStonePath" | "runePuzzle",
       "x": number (-55..55),
       "z": number (-55..55),
       "rotationDeg": number (-180..180),
@@ -1164,19 +1175,25 @@ CRITICAL QUALITY CONSTITUTION:
    - "waterBodies" supports an optional "points": [[x, z], ...] polyline array for curving rivers and streams!
    - PERPENDICULAR RIVER BRIDGES: Bridges ("stoneArchBridge", "ropeBridge") MUST span across river gorges perpendicularly from dry bank to dry bank (never oriented sideways or ending in water).
 
-3. STRICT WATER AVOIDANCE, VILLAGE ROAD UNIFORMITY & RURAL CLEARINGS:
-   - STRICT DRY-GROUND RULE (NEVER IN RIVERS): Homes, taverns, blacksmiths, cottages, shrines, campfires, and props must NEVER be placed in the middle of a river, lake, or water body! All buildings must sit on dry, elevated ground safely back from water banks.
-   - VILLAGE MAIN ROAD UNIFORMITY: When designing a village or settlement along a main road ("roads"), space buildings with clean uniformity along both sides of the street:
-     * Set back 9 to 12 meters from the road centerline.
-     * Space buildings 15 to 22 meters apart so they do not crowd or collide.
-     * Orient each building so its front door faces directly toward the village street.
-   - RURAL & WILDERNESS CLEARINGS: In rural or mountain areas away from roads, intersperse cottages naturally across scenic hillside clearings and meadows, keeping well clear of water channels.
+3. STRICT WATER AVOIDANCE, MULTI-TIERED STORYBOOK ARCHITECTURE & VILLAGE ROAD UNIFORMITY:
+   - STRICT DRY-GROUND RULE (NEVER IN RIVERS OR LAKES): Homes, taverns, blacksmiths, bakeries, butchers, apothecaries, greengrocers, cottages, watchtowers, shrines, campfires, and non-aquatic props MUST NEVER be placed in or overlapping any river, lake, pond, or shoreline! Keep every building centered safely on dry, elevated land at least 14m back from river/lake centers. Only bridges cross water and watermills sit on the dry bank edge with their wheel in the current.
+   - GHIBLI / STORYBOOK ARCHITECTURE STYLE: Every village building automatically builds with our multi-tiered 3-layer storybook silhouette (mossy stone plinth base, warm hand-painted peeled-plaster middle walls with friendly beveled 3D timber beams, overhanging jettied upper story on curved wooden knee-braces, steep concave flared "skirt" roofs bowing wide at the eaves in plum/terracotta/mossy slate with 3D tiles & exposed rafters, recessed diamond windows with shutters & flower boxes, climbing 3D ivy, mossy boulders, leaning ladders, stacked barrels, apple handcarts, carved hanging signs, street bunting banners strung between eaves, and rising chimney smoke puffs!).
+   - VILLAGE MAIN ROAD UNIFORMITY: When designing a village or settlement along a main road ("roads"), compose a cohesive storybook avenue:
+     * Set buildings back 10 to 13 meters from the road centerline on dry flat ground.
+     * Space buildings 16 to 22 meters apart so flared eaves & perimeter props never collide.
+     * Orient each building so its front door faces directly toward the village street, and anchor the street vista with a "watchtower" on high dry ground!
+   - RURAL & WILDERNESS CLEARINGS: In rural or mountain areas away from roads, intersperse cottages naturally across scenic dry hillside clearings and meadows, keeping well clear of water channels.
    - WATERMILL: Sits on the dry bank edge immediately beside the river with its wooden wheel in the current, never submerged out in the channel.
-   - In "landmarks", place real enterable buildings and living village props:
-     * "tavern": Large walk-in tavern with stone fireplace, bar counter, seated patrons with mugs, and upstairs inn loft.
-     * "blacksmith": Walk-in forge with glowing coal bed, iron anvil, and animated blacksmith hammering with flying sparks!
-     * "cottage": Storybook thatched or slate-roof cottage with stone quoins and warm lantern windows.
-     * "watermill": Riverbank timber mill with an active overshot spinning waterwheel.
+   - In "landmarks", mix rich enterable storybook buildings and living village props:
+     * "tavern": Grand multi-tiered walk-in tavern with fireplace, bar, patrons, loft, carved mug sign & bunting.
+     * "blacksmith": Walk-in forge with glowing coal bed, anvil, hammering blacksmith & flying sparks!
+     * "bakery": Two-story storybook bakery with brick oven, warm loaves & terraced eaves.
+     * "butcher": Storybook butcher shop with smoked links in the window & timber framing.
+     * "apothecary": Two-story herbalist & potion shop with bubbling cauldron & climbing ivy.
+     * "greengrocer": Storybook produce shop with apple crates, handcarts & harvest gourds.
+     * "cottage": Multi-tiered storybook cottage with flared skirt roof (plum, terracotta, or mossy slate) & warm lantern windows.
+     * "watchtower": Iconic tall stone-and-timber Storybook Village Watchtower with flared plum spire & fluttering crimson pennant!
+     * "watermill": Riverbank timber mill with flared roof & spinning overshot waterwheel.
      * "windmill": Hilltop timber windmill with rotating wooden sail blades.
      * "shrine" / "temple": Sacred stone sanctum with glowing braziers.
      * Village life: "marketStall" awnings, "crossroadsSignpost", "fence" split-rail pens enclosing "chicken" props and "pastureCow"/"pasturePig", "tetheredHorses" outside the tavern, "well" stone well, "hangingLampPost" posts, "rakingVillager", and "roadVillager" strolling villagers!
@@ -1204,7 +1221,8 @@ CRITICAL QUALITY CONSTITUTION:
    - "campfire": Cozy crackling campfire with warm lighting and smoke embers.
    - "treasure" & "portal": Treasure chests and level transition portals.
 
-7. ATMOSPHERE & LIGHTING:
+7. ATMOSPHERE & STORYBOOK GOLDEN-HOUR LIGHTING:
+   - For villages, towns, and sunlit fantasy worlds (unless night/storm/cave is requested), prefer "sky": "golden" and "timeOfDay": "sunset" (or golden late afternoon) so warm golden-hour sunlight (#fff0d4) pairs with cool sky-blue hemisphere fill (#8ecae6 sky / #4a5d3f ground bounce) keeping shadows rich blue-violet rather than muddy black.
    - "fogDensity" (0.015..0.06): Soft atmospheric distance haze.
    - "timeOfDay": "sunrise" | "noon" | "sunset" | "dusk" | "night".
    - Non-snowy mountains: Set "mountainConfig.snowStartHeight": 28 so mountains remain lush green and rocky rather than white snow, unless the user explicitly asks for winter/ice!
@@ -1283,9 +1301,9 @@ If the user asks for an empty ocean / clear land / start over with water only, s
       "waterColor": "#RRGGBB"
     }
   ],
-  "landmarks": [ (6 to 24 walk-in buildings, bridges, village props, diverse trees & physics contraptions)
+  "landmarks": [ (6 to 26 walk-in storybook buildings, watchtowers, bridges, village props, diverse trees & physics contraptions — strictly keep buildings on dry land!)
     {
-      "kind": "tavern" | "blacksmith" | "cottage" | "watermill" | "windmill" | "shrine" | "temple" | "stoneArchBridge" | "ropeBridge" | "marketStall" | "crossroadsSignpost" | "fence" | "well" | "tetheredHorses" | "freePastureHorse" | "chicken" | "pastureCow" | "pasturePig" | "villageDog" | "hangingLampPost" | "rakingVillager" | "roadVillager" | "weatheredStonePath" | "oakTree" | "birchTree" | "willowTree" | "cherryBlossom" | "pineTree" | "hollowMagicTree" | "tropicalTree" | "exoticPlant" | "fern" | "physicsBoulder" | "bounceSpring" | "savePlinth" | "campfire" | "treasure" | "portal",
+      "kind": "tavern" | "blacksmith" | "bakery" | "butcher" | "apothecary" | "greengrocer" | "cottage" | "watchtower" | "watermill" | "windmill" | "shrine" | "temple" | "stoneArchBridge" | "ropeBridge" | "marketStall" | "crossroadsSignpost" | "fence" | "well" | "tetheredHorses" | "freePastureHorse" | "chicken" | "pastureCow" | "pasturePig" | "villageDog" | "hangingLampPost" | "rakingVillager" | "roadVillager" | "weatheredStonePath" | "oakTree" | "birchTree" | "willowTree" | "cherryBlossom" | "pineTree" | "hollowMagicTree" | "tropicalTree" | "exoticPlant" | "fern" | "physicsBoulder" | "bounceSpring" | "savePlinth" | "campfire" | "treasure" | "portal",
       "name": string,
       "x": number (-110..110),
       "z": number (-110..110),

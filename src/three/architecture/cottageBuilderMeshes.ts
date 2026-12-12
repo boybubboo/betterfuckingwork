@@ -1171,21 +1171,39 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       const eaveY = -0.06;
       const pitch = Math.atan2(peakY - eaveY, eaveX);
       const slopeLen = Math.hypot(eaveX, peakY - eaveY) + 0.16;
-      const deckThick = isThatch ? 0.24 : 0.15;
+      const deckThick = isThatch ? 0.24 : 0.14;
 
-      const segX = Math.max(4, Math.min(9, Math.round(slopeLen * 2.0)));
-      const segZ = Math.max(4, Math.min(10, Math.round(roofL * 1.8)));
-      const sagAmt = Math.min(0.11, 0.045 + roofL * 0.008);
+      const segU = Math.max(6, Math.min(10, Math.round(slopeLen * 2.2)));
+      const segZ = Math.max(5, Math.min(12, Math.round(roofL * 1.8)));
+      const sagAmt = Math.min(0.13, 0.05 + roofL * 0.009);
 
-      // Gently sagged, hand-crafted pitched roof slopes
-      const slopeGeoL = sculptHandCraftedBox(slopeLen, deckThick, roofL, segX, 2, segZ, seed + 1, isThatch ? 0.036 : 0.02, sagAmt);
-      const slopeGeoR = sculptHandCraftedBox(slopeLen, deckThick, roofL, segX, 2, segZ, seed + 2, isThatch ? 0.036 : 0.02, sagAmt);
-      const leftSlope = new THREE.Mesh(slopeGeoL, mat);
-      leftSlope.position.set(-eaveX * 0.5, (peakY + eaveY) * 0.5, 0);
-      leftSlope.rotation.z = pitch;
-      const rightSlope = new THREE.Mesh(slopeGeoR, mat);
-      rightSlope.position.set(eaveX * 0.5, (peakY + eaveY) * 0.5, 0);
-      rightSlope.rotation.z = -pitch;
+      // Swept curved roof slope deck (concave bell curve + upward-flared eaves + old-timber ridge sag)
+      const buildSweptSlope = (side: -1 | 1, seedOff: number): THREE.BufferGeometry => {
+        const geo = new THREE.BoxGeometry(1, deckThick, roofL, segU, 2, segZ);
+        const pos = geo.attributes.position as THREE.BufferAttribute;
+        const pA = ((seed + seedOff) % 97) * 0.19;
+        for (let i = 0; i < pos.count; i++) {
+          const uRaw = pos.getX(i) + 0.5; // 0 = outer eave, 1 = ridge peak
+          const localY = pos.getY(i);
+          const vz = pos.getZ(i);
+          const zNorm = vz / Math.max(0.1, roofL * 0.5);
+          const sag = (1 - Math.min(1, zNorm * zNorm)) * sagAmt;
+          // Concave droop toward middle of slope + upward eave flare near outer corner
+          const bellCurve = Math.pow(uRaw, 1.18) - Math.sin(uRaw * Math.PI) * 0.065;
+          const flare = Math.pow(Math.max(0, 1 - uRaw * 2.4), 2) * 0.085;
+          const xPos = side * (eaveX + 0.14) * (1 - uRaw);
+          const ridgeDrop = sag * (0.25 + 0.75 * uRaw);
+          const wave = Math.sin(vz * 2.8 + uRaw * 4.5 + pA) * (isThatch ? 0.032 : 0.016);
+          const yPos = eaveY + (peakY - eaveY) * bellCurve + flare - ridgeDrop + localY + wave;
+          pos.setXYZ(i, xPos, yPos, vz);
+        }
+        pos.needsUpdate = true;
+        geo.computeVertexNormals();
+        return geo;
+      };
+
+      const leftSlope = new THREE.Mesh(buildSweptSlope(-1, 1), mat);
+      const rightSlope = new THREE.Mesh(buildSweptSlope(1, 2), mat);
       group.add(leftSlope, rightSlope);
 
       // Automatic recessed plaster/timber gable end walls when stretched across a wider home
@@ -1206,23 +1224,24 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
           gEnd.position.set(0, 0.02, sz);
           gEnd.userData.usePlanarMeterUV = true;
           group.add(gEnd);
-          // King-post timber accent on automatic gable end
-          const kingPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, innerH * 0.92, 0.28), trimWoodMat);
+          const kingPost = new THREE.Mesh(
+            sculptHandCraftedBox(0.14, innerH * 0.92, 0.28, 2, 4, 1, seed + 41, 0.012),
+            trimWoodMat
+          );
           kingPost.position.set(0, innerH * 0.46, sz);
           group.add(kingPost);
         }
       }
 
       if (isThatch) {
-        // Thick plump rolled thatch eaves & ridge bolster + lush 3D moss pillows scaled to roof area
-        const rollGeo = new THREE.CylinderGeometry(0.15, 0.16, roofL + 0.04, 9, Math.max(5, Math.round(roofL * 2)));
-        rollGeo.rotateX(Math.PI / 2);
+        // Thick plump rolled thatch eaves & curved ridge bolster + lush 3D moss pillows
+        const rollGeo = sculptHandCraftedBox(0.32, 0.28, roofL + 0.06, 2, 2, segZ, seed + 7, 0.024, sagAmt * 0.4);
         const rollL = new THREE.Mesh(rollGeo, mat);
-        rollL.position.set(-eaveX + 0.02, eaveY + 0.05, 0);
+        rollL.position.set(-eaveX + 0.01, eaveY + 0.07, 0);
         const rollR = new THREE.Mesh(rollGeo, mat);
-        rollR.position.set(eaveX - 0.02, eaveY + 0.05, 0);
+        rollR.position.set(eaveX - 0.01, eaveY + 0.07, 0);
         const ridgeRoll = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.18, 0.18, roofL + 0.1, 10, Math.max(5, Math.round(roofL * 2))).rotateX(Math.PI / 2),
+          sculptHandCraftedBox(0.38, 0.34, roofL + 0.12, 3, 2, segZ, seed + 9, 0.026, sagAmt),
           mat
         );
         ridgeRoll.position.set(0, peakY + 0.06, 0);
@@ -1234,7 +1253,7 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
           const frac = 0.2 + rand() * 0.7;
           return [
             side * eaveX * (1 - frac),
-            eaveY + (peakY - eaveY) * frac + 0.13,
+            eaveY + (peakY - eaveY) * Math.pow(frac, 1.12) + 0.13,
             (rand() - 0.5) * (roofL - 0.35),
             1.1 + rand() * 0.9,
             0.35 + rand() * 0.25,
@@ -1242,21 +1261,75 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
           ];
         });
       } else {
-        // Layered wavy scalloped shingle tiers & sculpted blue-slate/cedar ridge crest (Screenshot #1!)
-        const tierCount = Math.max(3, Math.min(7, Math.round(slopeLen / 0.62)));
-        for (let tier = 0; tier < tierCount; tier++) {
-          const frac = 0.12 + (tier / Math.max(1, tierCount - 1)) * 0.78;
-          const tierGeo = sculptHandCraftedBox(0.42, 0.065, roofL, 2, 1, Math.max(4, Math.min(8, Math.round(roofL * 1.4))), seed + 20 + tier, 0.018, 0.03);
-          const tL = new THREE.Mesh(tierGeo, mat);
-          tL.position.set(-eaveX * (1 - frac), eaveY + (peakY - eaveY) * frac + 0.075, 0);
-          tL.rotation.z = pitch;
-          const tR = new THREE.Mesh(tierGeo, mat);
-          tR.position.set(eaveX * (1 - frac), eaveY + (peakY - eaveY) * frac + 0.075, 0);
-          tR.rotation.z = -pitch;
-          group.add(tL, tR);
+        // Individualized thick rounded shingles (InstancedMesh) with pitch/yaw/scale jitter + per-instance slate hues
+        const rows = Math.max(4, Math.min(8, Math.round(slopeLen / 0.48)));
+        const cols = Math.max(5, Math.min(16, Math.round(roofL / 0.44)));
+        const totalShingles = rows * cols * 2;
+        const shW = Math.min(0.46, Math.max(0.28, slopeLen / rows + 0.08));
+        const shL = Math.min(0.48, Math.max(0.28, roofL / cols + 0.06));
+        const shGeo = new THREE.BoxGeometry(shW, 0.055, shL, 2, 1, 2);
+        const shPos = shGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < shPos.count; i++) {
+          const sx = shPos.getX(i);
+          const sy = shPos.getY(i);
+          const sz = shPos.getZ(i);
+          // Bevel & subtly round bottom edge of each shingle
+          const edgeDrop = (Math.abs(sz) / Math.max(0.01, shL * 0.5)) * 0.012;
+          shPos.setXYZ(i, sx, sy - edgeDrop + Math.sin((sx / shW) * Math.PI) * 0.012, sz);
         }
+        shPos.needsUpdate = true;
+        shGeo.computeVertexNormals();
+
+        const shMat = new THREE.MeshStandardMaterial({
+          color: '#FFFFFF',
+          roughness: 0.86,
+          metalness: 0.05,
+        });
+        const shInst = new THREE.InstancedMesh(shGeo, shMat, totalShingles);
+        shInst.castShadow = true;
+        shInst.receiveShadow = true;
+        shInst.frustumCulled = true;
+        const dummy = new THREE.Object3D();
+        const col = new THREE.Color();
+        const baseColor = mat.color ? mat.color.clone() : new THREE.Color('#5A6475');
+        let idx = 0;
+        for (const side of [-1, 1] as const) {
+          for (let r = 0; r < rows; r++) {
+            const uRaw = 0.06 + (r / Math.max(1, rows - 1)) * 0.86;
+            const stagger = r % 2 === 0 ? 0 : (roofL / cols) * 0.45;
+            for (let c = 0; c < cols; c++) {
+              const zPos = -roofL * 0.46 + (c / Math.max(1, cols - 1)) * (roofL * 0.92) + (stagger * 0.45 * (c % 2 === 0 ? 1 : -1));
+              const clampedZ = THREE.MathUtils.clamp(zPos, -roofL * 0.47, roofL * 0.47);
+              const zNorm = clampedZ / Math.max(0.1, roofL * 0.5);
+              const sag = (1 - Math.min(1, zNorm * zNorm)) * sagAmt;
+              const bell = Math.pow(uRaw, 1.18) - Math.sin(uRaw * Math.PI) * 0.065;
+              const flare = Math.pow(Math.max(0, 1 - uRaw * 2.4), 2) * 0.085;
+              const px = side * (eaveX + 0.11) * (1 - uRaw);
+              const py = eaveY + (peakY - eaveY) * bell + flare - sag * (0.25 + 0.75 * uRaw) + 0.095;
+
+              dummy.position.set(px, py, clampedZ);
+              dummy.rotation.set(
+                (rand() - 0.5) * 0.05,
+                (rand() - 0.5) * 0.09,
+                -side * pitch * (0.94 - uRaw * 0.08) + (rand() - 0.5) * 0.04
+              );
+              dummy.scale.set(0.92 + rand() * 0.18, 0.88 + rand() * 0.28, 0.92 + rand() * 0.18);
+              dummy.updateMatrix();
+              shInst.setMatrixAt(idx, dummy.matrix);
+
+              col.copy(baseColor).offsetHSL((rand() - 0.5) * 0.025, (rand() - 0.5) * 0.05, (rand() - 0.5) * 0.075);
+              shInst.setColorAt(idx, col);
+              idx++;
+            }
+          }
+        }
+        shInst.instanceMatrix.needsUpdate = true;
+        if (shInst.instanceColor) shInst.instanceColor.needsUpdate = true;
+        shInst.computeBoundingSphere();
+        group.add(shInst);
+
         const ridgeCap = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.12, 0.13, roofL + 0.1, 8, Math.max(4, Math.round(roofL * 1.5))).rotateX(Math.PI / 2),
+          sculptHandCraftedBox(0.28, 0.24, roofL + 0.12, 3, 2, segZ, seed + 15, 0.018, sagAmt),
           mat
         );
         ridgeCap.position.set(0, peakY + 0.07, 0);
@@ -1265,7 +1338,7 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
         const ridgeMossCount = Math.min(10, Math.max(3, Math.round(roofL * 1.2)));
         addMossPillows(group, rand, mossMat, ridgeMossCount, () => [
           (rand() - 0.5) * 0.18,
-          peakY + 0.14,
+          peakY + 0.14 - sagAmt * 0.4,
           (rand() - 0.5) * (roofL - 0.4),
           0.65 + rand() * 0.4,
           0.38,
@@ -1273,19 +1346,22 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
         ]);
       }
 
-      // Exposed curved timber bargeboards & ridge purlin beneath the eaves
+      // Hand-hewn curved timber bargeboards & ridge purlin beneath the eaves
       const bargeZ = Math.max(0.6, roofL * 0.5 - 0.08);
       for (const bz of [-bargeZ, bargeZ]) {
-        const bargeGeo = new THREE.BoxGeometry(slopeLen + 0.04, 0.13, 0.1);
+        const bargeGeo = sculptHandCraftedBox(slopeLen + 0.06, 0.14, 0.11, 5, 2, 1, seed + 61, 0.014, 0.03);
         const bL = new THREE.Mesh(bargeGeo, trimWoodMat);
-        bL.position.set(-eaveX * 0.5, (peakY + eaveY) * 0.5 - 0.08, bz);
+        bL.position.set(-eaveX * 0.5, (peakY + eaveY) * 0.5 - 0.06, bz);
         bL.rotation.z = pitch;
         const bR = new THREE.Mesh(bargeGeo, trimWoodMat);
-        bR.position.set(eaveX * 0.5, (peakY + eaveY) * 0.5 - 0.08, bz);
+        bR.position.set(eaveX * 0.5, (peakY + eaveY) * 0.5 - 0.06, bz);
         bR.rotation.z = -pitch;
         group.add(bL, bR);
       }
-      const purlin = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.15, roofL + 0.24), trimWoodMat);
+      const purlin = new THREE.Mesh(
+        sculptHandCraftedBox(0.16, 0.16, roofL + 0.24, 2, 2, segZ, seed + 67, 0.012, sagAmt),
+        trimWoodMat
+      );
       purlin.position.set(0, peakY - 0.1, 0);
       group.add(purlin);
 
@@ -1315,9 +1391,12 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       for (let i = 0; i < pos.count; i++) {
         const vx = pos.getX(i);
         const vy = pos.getY(i);
+        const vz = pos.getZ(i);
         const yNorm = THREE.MathUtils.clamp((vy + peakH * 0.5) / peakH, 0, 1);
+        const wave = Math.sin(vx * 3.1 + seed * 0.13) * Math.cos(yNorm * 4.2) * 0.014;
         pos.setX(i, vx * (1 - yNorm * 0.985));
         pos.setY(i, vy + peakH * 0.5);
+        pos.setZ(i, vz + wave);
       }
       pos.needsUpdate = true;
       gGeo.computeVertexNormals();
@@ -1325,18 +1404,27 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       wall.userData.usePlanarMeterUV = true;
       group.add(wall);
 
-      // Timber truss + warm miniature attic window on the front face
+      // Hand-hewn timber truss + warm miniature attic window on the front face
       const rAngle = Math.atan2(peakH, halfW);
       const rLen = Math.hypot(halfW, peakH) + 0.16;
       for (const side of [-1, 1]) {
-        const raf = new THREE.Mesh(new THREE.BoxGeometry(rLen, 0.13, 0.48), trimWoodMat);
+        const raf = new THREE.Mesh(
+          sculptHandCraftedBox(rLen, 0.14, 0.48, 5, 2, 1, seed + 71 + side, 0.013, 0.025),
+          trimWoodMat
+        );
         raf.position.set(side * halfW * 0.5, peakH * 0.5, 0);
         raf.rotation.z = -side * rAngle;
         group.add(raf);
       }
-      const tie = new THREE.Mesh(new THREE.BoxGeometry(gableW + 0.04, 0.14, 0.48), trimWoodMat);
+      const tie = new THREE.Mesh(
+        sculptHandCraftedBox(gableW + 0.06, 0.15, 0.48, 5, 2, 1, seed + 79, 0.012, 0.02),
+        trimWoodMat
+      );
       tie.position.y = 0.07;
-      const atticFrame = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.52, 0.46), trimWoodMat);
+      const atticFrame = new THREE.Mesh(
+        sculptHandCraftedBox(0.58, 0.54, 0.46, 2, 2, 1, seed + 83, 0.01),
+        trimWoodMat
+      );
       atticFrame.position.set(0, Math.min(peakH * 0.44, 0.95), 0);
       const atticBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.47), alcoveBackMat);
       atticBack.position.set(0, Math.min(peakH * 0.44, 0.95), 0);
@@ -1345,33 +1433,45 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       configureTransparentGlassMesh(atticGlass, 0.22);
       group.add(tie, atticFrame, atticBack, atticGlass);
 
-      // Auto-connected cross-gable pitched roof body extending backward (-Z) into the main roof!
+      // Auto-connected curved cross-gable pitched roof body extending backward (-Z) into the main roof!
       if (hasRoofWing) {
         const wingMatId = piece.roofWingMaterial ?? 'mossyThatch';
         const wingMat = createSubtleTintedMaterial(wingMatId, seed + 51, 0.045);
         const wingIsThatch = wingMatId === 'mossyThatch' || wingMatId === 'thatchedStraw';
         const eaveX = halfW + 0.14;
         const eaveY = -0.05;
-        const wingPitch = Math.atan2(peakH - eaveY, eaveX);
         const slopeLen = Math.hypot(eaveX, peakH - eaveY) + 0.14;
         const totalRoofZ = wingLen + 0.24;
         const wingCenterZ = 0.2 - totalRoofZ * 0.5;
         const deckThick = wingIsThatch ? 0.22 : 0.15;
-        const segX = Math.max(4, Math.min(9, Math.round(slopeLen * 1.9)));
+        const segU = Math.max(5, Math.min(9, Math.round(slopeLen * 2.0)));
         const segZ = Math.max(4, Math.min(9, Math.round(totalRoofZ * 1.6)));
-        const sagAmt = Math.min(0.09, 0.03 + totalRoofZ * 0.006);
+        const sagAmt = Math.min(0.1, 0.035 + totalRoofZ * 0.007);
 
-        const slopeGeoL = sculptHandCraftedBox(slopeLen, deckThick, totalRoofZ, segX, 2, segZ, seed + 11, wingIsThatch ? 0.03 : 0.018, sagAmt);
-        const slopeGeoR = sculptHandCraftedBox(slopeLen, deckThick, totalRoofZ, segX, 2, segZ, seed + 12, wingIsThatch ? 0.03 : 0.018, sagAmt);
-        const wL = new THREE.Mesh(slopeGeoL, wingMat);
-        wL.position.set(-eaveX * 0.5, (peakH + eaveY) * 0.5, wingCenterZ);
-        wL.rotation.z = wingPitch;
-        const wR = new THREE.Mesh(slopeGeoR, wingMat);
-        wR.position.set(eaveX * 0.5, (peakH + eaveY) * 0.5, wingCenterZ);
-        wR.rotation.z = -wingPitch;
-        group.add(wL, wR);
+        const buildWingSlope = (side: -1 | 1, sOff: number) => {
+          const geo = new THREE.BoxGeometry(1, deckThick, totalRoofZ, segU, 2, segZ);
+          const p = geo.attributes.position as THREE.BufferAttribute;
+          for (let i = 0; i < p.count; i++) {
+            const uRaw = p.getX(i) + 0.5;
+            const ly = p.getY(i);
+            const vz = p.getZ(i);
+            const zNorm = vz / Math.max(0.1, totalRoofZ * 0.5);
+            const sag = (1 - Math.min(1, zNorm * zNorm)) * sagAmt;
+            const bell = Math.pow(uRaw, 1.15) - Math.sin(uRaw * Math.PI) * 0.055;
+            const flare = Math.pow(Math.max(0, 1 - uRaw * 2.4), 2) * 0.065;
+            p.setXYZ(
+              i,
+              side * eaveX * (1 - uRaw),
+              eaveY + (peakH - eaveY) * bell + flare - sag * (0.3 + 0.7 * uRaw) + ly + Math.sin(vz * 3.1 + sOff) * 0.015,
+              vz + wingCenterZ
+            );
+          }
+          p.needsUpdate = true;
+          geo.computeVertexNormals();
+          return geo;
+        };
+        group.add(new THREE.Mesh(buildWingSlope(-1, 11), wingMat), new THREE.Mesh(buildWingSlope(1, 12), wingMat));
 
-        // Solid interior triangular attic core stretching along the wing so there are zero hollow seams
         const coreSpan = Math.max(0.8, gableW - 0.18);
         const coreH = Math.max(0.45, peakH - 0.06);
         const coreShape = new THREE.Shape();
@@ -1385,20 +1485,22 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
         coreMesh.userData.usePlanarMeterUV = true;
         group.add(coreMesh);
 
-        // Ridge bolster / cap + eave rolls & purlin extending cleanly back to the main roof
         const ridgeRoll = new THREE.Mesh(
-          new THREE.CylinderGeometry(wingIsThatch ? 0.16 : 0.11, wingIsThatch ? 0.16 : 0.12, totalRoofZ + 0.06, 8, Math.max(4, Math.round(totalRoofZ * 1.5))).rotateX(Math.PI / 2),
+          sculptHandCraftedBox(wingIsThatch ? 0.34 : 0.24, wingIsThatch ? 0.3 : 0.22, totalRoofZ + 0.08, 3, 2, segZ, seed + 19, 0.02, sagAmt),
           wingMat
         );
         ridgeRoll.position.set(0, peakH + 0.06, wingCenterZ);
         group.add(ridgeRoll);
 
-        const purlin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, totalRoofZ + 0.12), trimWoodMat);
+        const purlin = new THREE.Mesh(
+          sculptHandCraftedBox(0.14, 0.14, totalRoofZ + 0.12, 2, 2, segZ, seed + 23, 0.012, sagAmt),
+          trimWoodMat
+        );
         purlin.position.set(0, peakH - 0.09, wingCenterZ);
         group.add(purlin);
 
         if (wingIsThatch) {
-          const eRollGeo = new THREE.CylinderGeometry(0.13, 0.14, totalRoofZ + 0.04, 8).rotateX(Math.PI / 2);
+          const eRollGeo = sculptHandCraftedBox(0.28, 0.24, totalRoofZ + 0.04, 2, 2, segZ, seed + 29, 0.018, sagAmt * 0.4);
           const erL = new THREE.Mesh(eRollGeo, wingMat);
           erL.position.set(-eaveX + 0.03, eaveY + 0.04, wingCenterZ);
           const erR = new THREE.Mesh(eRollGeo, wingMat);

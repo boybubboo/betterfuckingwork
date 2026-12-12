@@ -45,6 +45,10 @@ import {
 import {
   buildCarvedCaveTunnelGeometry,
 } from '../world/caveSplineBuilder';
+import {
+  createOrganicCaveBatInstance,
+  createOrganicCaveBatRenderPack,
+} from '../procedural/sdfBatBuilder';
 import type {
   CaveGrotto,
   DirtAndRoadConfig,
@@ -300,21 +304,59 @@ export function buildMountainCaveInterior(
   // 2. Sculpted Lofted Cavern Shells & Contoured Floors for all 8 interconnected underground zones
   const chamberSpecs = [
     {
-      // Entry Corridor: long torchlit descent under Mount Shadowrock
+      // Entry Mouth: narrower stone portal before widening into the Bear Den
       xMin: -3.3,
       xMax: 3.3,
-      zMin: -25.0,
+      zMin: -5.4,
       zMax: 2.2,
       floorStartY: 0,
-      floorEndY: -5.0,
+      floorEndY: -1.1,
       ceilingStartY: 4.85,
+      ceilingEndY: 4.65,
+      rampAxis: 'z' as const,
+      openSouth: true,
+      openNorth: true,
+      zSteps: 6,
+      sculptAmp: 0.28,
+      seed: 11,
+    },
+    {
+      // Cozy Bear Den: fatter cavern bulge housing the sleeping bear dreaming of honey
+      xMin: -7.0,
+      xMax: 7.0,
+      zMin: -18.2,
+      zMax: -4.5,
+      floorStartY: -0.65,
+      floorEndY: -3.7,
+      ceilingStartY: 4.7,
+      ceilingEndY: 4.2,
+      rampAxis: 'z' as const,
+      openSouth: true,
+      openNorth: true,
+      southPortalHalfW: 3.1,
+      southPortalHeight: 4.9,
+      northPortalHalfW: 3.2,
+      northPortalHeight: 4.6,
+      zSteps: 10,
+      sculptAmp: 0.42,
+      seed: 17,
+    },
+    {
+      // Lower Entry Tail: tapers back cleanly into Echo Crossroads
+      xMin: -3.4,
+      xMax: 3.4,
+      zMin: -25.0,
+      zMax: -17.4,
+      floorStartY: -3.5,
+      floorEndY: -5.0,
+      ceilingStartY: 4.3,
       ceilingEndY: 4.05,
       rampAxis: 'z' as const,
       openSouth: true,
       openNorth: true,
-      zSteps: 16,
-      sculptAmp: 0.32,
-      seed: 11,
+      zSteps: 6,
+      sculptAmp: 0.3,
+      seed: 19,
     },
     {
       // Echo Crossroads: 3-way hub splitting to Root Grotto, Crystal Chasm & Grand Descent
@@ -489,17 +531,29 @@ export function buildMountainCaveInterior(
     shoulderRecords.push({ x, y, z, sx, sy, sz });
   };
 
-  // Entry Corridor dark carved stone arch ribs framing perspective down into the earth
-  for (const rz of [-4.2, -9.8, -15.5, -20.8]) {
+  // Entry Corridor & Bear Den carved stone arch ribs framing perspective down into the earth
+  for (const rz of [-4.2, -19.8]) {
     const { floorY, ceilingY } = sampleLocalElev(0, rz);
     const h = ceilingY - floorY;
     addRockShoulder(-3.2, floorY + h * 0.45, rz, 1.25, h * 0.64, 1.35, 0.2);
     addRockShoulder(3.2, floorY + h * 0.45, rz, 1.25, h * 0.64, 1.35, -0.2);
     addRockShoulder(0, ceilingY + 0.25, rz, 3.9, 1.15, 1.35, rz * 0.1);
   }
+  for (const rz of [-9.8, -15.2]) {
+    const { floorY, ceilingY } = sampleLocalElev(0, rz);
+    const h = ceilingY - floorY;
+    addRockShoulder(-6.8, floorY + h * 0.45, rz, 1.35, h * 0.68, 1.5, 0.16);
+    addRockShoulder(6.8, floorY + h * 0.45, rz, 1.35, h * 0.68, 1.5, -0.16);
+  }
 
-  // Portal shoulders framing wide Echo Crossroads south & north portals + Abyssal Vault south portal
+  // Portal shoulders framing Bear Den & Echo Crossroads portals
   const transitionShoulders: Array<[number, number, number, number, number, number, number]> = [
+    // Entry Mouth -> Bear Den (±3.2 into ±6.8)
+    [-5.2, 2.2, -4.7, 2.8, 5.4, 1.8, 0.24],
+    [5.2, 2.2, -4.7, 2.8, 5.4, 1.8, -0.24],
+    // Bear Den -> Lower Entry Tail (±6.8 into ±3.3)
+    [-5.2, 0.2, -17.8, 2.8, 5.4, 1.8, -0.24],
+    [5.2, 0.2, -17.8, 2.8, 5.4, 1.8, 0.24],
     // Entry -> Echo Crossroads (entry width ±3.2 into ±10.5)
     [-7.1, -3.5, -22.2, 4.6, 6.8, 2.3, 0.28],
     [7.1, -3.5, -22.2, 4.6, 6.8, 2.3, -0.28],
@@ -3181,71 +3235,8 @@ export function buildCavesGroup(
   const dripRippleGeo = new THREE.RingGeometry(0.11, 0.24, 18);
   dripRippleGeo.rotateX(-Math.PI / 2);
 
-  const paintSolidVCol = (g: THREE.BufferGeometry, hex: string): THREE.BufferGeometry => {
-    const c = new THREE.Color(hex);
-    const posAttr = g.attributes.position;
-    const cols = new Float32Array(posAttr.count * 3);
-    for (let k = 0; k < posAttr.count; k++) {
-      cols[k * 3] = c.r;
-      cols[k * 3 + 1] = c.g;
-      cols[k * 3 + 2] = c.b;
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    return g;
-  };
-  const batBodyNorm = paintSolidVCol(normalizeGeometryForMerge(new THREE.CapsuleGeometry(0.11, 0.2, 5, 7)), '#26232B');
-  const batEarLNorm = paintSolidVCol(
-    normalizeGeometryForMerge(new THREE.ConeGeometry(0.055, 0.14, 4).rotateZ(0.25).translate(-0.06, 0.18, 0.03)),
-    '#26232B'
-  );
-  const batEarRNorm = paintSolidVCol(
-    normalizeGeometryForMerge(new THREE.ConeGeometry(0.055, 0.14, 4).rotateZ(-0.25).translate(0.06, 0.18, 0.03)),
-    '#26232B'
-  );
-  const batEyeLNorm = paintSolidVCol(
-    normalizeGeometryForMerge(new THREE.SphereGeometry(0.022, 5, 5).translate(-0.04, 0.1, 0.1)),
-    '#FBBF24'
-  );
-  const batEyeRNorm = paintSolidVCol(
-    normalizeGeometryForMerge(new THREE.SphereGeometry(0.022, 5, 5).translate(0.04, 0.1, 0.1)),
-    '#FBBF24'
-  );
-  const batStaticBodyGeo = mergeGeometries(
-    [batBodyNorm, batEarLNorm, batEarRNorm, batEyeLNorm, batEyeRNorm],
-    false
-  ) ?? batBodyNorm;
-  batEarLNorm.dispose();
-  batEarRNorm.dispose();
-  batEyeLNorm.dispose();
-  batEyeRNorm.dispose();
-  if (batStaticBodyGeo !== batBodyNorm) batBodyNorm.dispose();
-
-  const batWingGeo = new THREE.BufferGeometry();
-  batWingGeo.setAttribute(
-    'position',
-    new THREE.Float32BufferAttribute(
-      [
-        0, 0, 0,
-        0.42, 0.08, 0.04,
-        0.24, -0.18, 0.02,
-        0.42, 0.08, 0.04,
-        0.74, 0.02, -0.02,
-        0.52, -0.2, 0.01,
-      ],
-      3
-    )
-  );
-  batWingGeo.computeVertexNormals();
-  const batFurMat = new THREE.MeshStandardMaterial({
-    color: '#FFFFFF',
-    vertexColors: true,
-    roughness: 0.85,
-  });
-  const batWingMat = new THREE.MeshStandardMaterial({
-    color: '#19161D',
-    roughness: 0.78,
-    side: THREE.DoubleSide,
-  });
+  // Lazily initialized shared organic SDF cave bat geometries & velvety fur / veined leather wing materials
+  let organicBatPack: ReturnType<typeof createOrganicCaveBatRenderPack> | null = null;
 
   const spawnCeilingDrip = (
     parent: THREE.Group,
@@ -3297,36 +3288,33 @@ export function buildCavesGroup(
     scareRadius: number,
     phase: number
   ) => {
-    const batGroup = new THREE.Group();
+    if (!organicBatPack) {
+      organicBatPack = createOrganicCaveBatRenderPack();
+    }
+    const batInst = createOrganicCaveBatInstance(organicBatPack.geos, organicBatPack.mats);
+    const batGroup = batInst.group;
+    const baseScale = 0.84 + ((Math.abs(Math.sin(phase * 3.17)) * 1000) % 1) * 0.28;
+    batGroup.scale.setScalar(baseScale);
     batGroup.position.set(localX, hangY, localZ);
-    // Hang upside-down by default
-    batGroup.rotation.z = Math.PI;
+    // Hang upside-down with curved roosting claws gripping the ceiling
+    batGroup.rotation.set(0, phase, Math.PI);
 
-    const body = new THREE.Mesh(batStaticBodyGeo, batFurMat);
+    // Wrap 2-joint wings neatly around the torso like a dark cloak while roosting
+    batInst.leftWing.rotation.set(0.14, 1.02, 0.26);
+    batInst.rightWing.rotation.set(0.14, -1.02, -0.26);
+    batInst.leftWingOuter.rotation.set(0.06, 1.18, -0.18);
+    batInst.rightWingOuter.rotation.set(0.06, -1.18, 0.18);
 
-    const leftWing = new THREE.Group();
-    leftWing.position.set(-0.08, 0.02, 0);
-    const lwMesh = new THREE.Mesh(batWingGeo, batWingMat);
-    lwMesh.scale.x = -1;
-    leftWing.add(lwMesh);
-
-    const rightWing = new THREE.Group();
-    rightWing.position.set(0.08, 0.02, 0);
-    const rwMesh = new THREE.Mesh(batWingGeo, batWingMat);
-    rightWing.add(rwMesh);
-
-    // Folded wings while roosting upside down
-    leftWing.rotation.y = 0.85;
-    rightWing.rotation.y = -0.85;
-
-    batGroup.add(body, leftWing, rightWing);
     parent.add(batGroup);
 
     caveInteractiveHandles?.bats.push({
       caveId,
       group: batGroup,
-      leftWing,
-      rightWing,
+      leftWing: batInst.leftWing,
+      rightWing: batInst.rightWing,
+      leftWingOuter: batInst.leftWingOuter,
+      rightWingOuter: batInst.rightWingOuter,
+      baseScale,
       roostPos: [localX, hangY, localZ],
       roostWorldPos: [worldX, worldY, worldZ],
       scareRadius: Math.max(2, scareRadius),
@@ -3425,7 +3413,7 @@ export function buildCavesGroup(
       const mesh = child as THREE.Mesh;
       if (!mesh.isMesh || (mesh as THREE.InstancedMesh).isInstancedMesh) return;
       if (protectedObjects.has(mesh)) return;
-      if (mesh.userData?.floatSpin || mesh.userData?.skipBotwStyle) return;
+      if (mesh.userData?.floatSpin || mesh.userData?.skipBotwStyle || mesh.userData?.isSurfaceVine) return;
       if (Array.isArray(mesh.material) || !mesh.material || !mesh.geometry) return;
       const nodeMat = mesh.material as THREE.Material & {
         colorNode?: unknown;
@@ -4176,25 +4164,50 @@ export function buildCavesGroup(
           );
         });
       }
-      // Upside-down Hanging Bats high up on Shadowrock Cavern vaulted ceilings
-      if (cave.hasHangingBats !== false && (cave.batCount ?? 6) > 0) {
-        const batTotal = Math.max(6, cave.batCount ?? 8);
-        for (let bi = 0; bi < batTotal; bi++) {
-          const bx = (((bi * 37) % 15) - 7) * 1.1;
-          const bz = -7.0 - (bi / batTotal) * 74.0;
+      // Upside-down Hanging Organic SDF Bats clustered on Shadowrock Cavern vaulted ceilings
+      // Placed at verified interior coordinates starting right inside the entrance throat & Bear Den
+      if (cave.hasHangingBats !== false) {
+        const roostSpots: Array<[number, number, number]> = [
+          // Entrance throat & arch ceiling (immediately visible as you walk in!)
+          [-1.35, -1.9, 6.5],
+          [1.25, -2.8, 6.5],
+          [-0.55, -4.1, 7.0],
+          [1.55, -5.2, 7.0],
+          // Cozy Bear Den vaulted ceiling cluster
+          [-3.1, -8.4, 8.0],
+          [2.4, -9.2, 8.0],
+          [-1.2, -11.5, 8.0],
+          [3.6, -13.4, 8.5],
+          [-2.8, -15.8, 8.5],
+          // Lower Entry & Echo Crossroads vaults
+          [0.9, -20.5, 8.5],
+          [-4.2, -28.0, 9.0],
+          [4.5, -31.5, 9.0],
+          [-1.5, -36.5, 9.0],
+          // Grand Descent & Abyssal Vault approach
+          [1.8, -46.0, 9.5],
+        ];
+        const desiredBats = Math.max(roostSpots.length, cave.batCount ?? roostSpots.length);
+        const cosY = Math.cos(MountainCave.yaw);
+        const sinY = Math.sin(MountainCave.yaw);
+        for (let bi = 0; bi < desiredBats; bi++) {
+          const preset = roostSpots[bi % roostSpots.length];
+          const extraJitter = bi >= roostSpots.length ? (((bi * 19) % 7) - 3) * 0.45 : 0;
+          const bx = preset[0] + extraJitter;
+          const bz = preset[1] - (bi >= roostSpots.length ? 3.5 : 0);
           const surf = sampleMountainCaveLocalSurface(bx, bz);
-          const by = (surf.inside ? surf.ceilingY : 4.2) - MountainCave.floorY - 0.4;
+          const by = (surf.inside ? surf.ceilingY : MountainCave.floorY + 4.4) - MountainCave.floorY - 0.34;
           spawnHangingBat(
             mainG,
             cave.id,
             bx,
             by,
             bz,
-            MountainCave.x + bx * Math.cos(MountainCave.yaw) + bz * Math.sin(MountainCave.yaw),
+            MountainCave.x + bx * cosY + bz * sinY,
             MountainCave.floorY + by,
-            MountainCave.z - bx * Math.sin(MountainCave.yaw) + bz * Math.cos(MountainCave.yaw),
-            cave.batScareRadius ?? 7.5,
-            bi * 1.3
+            MountainCave.z - bx * sinY + bz * cosY,
+            Math.max(preset[2], cave.batScareRadius ?? 7.5),
+            bi * 1.37
           );
         }
       }
@@ -4543,41 +4556,90 @@ export function updateCaveInteractiveAnimations(
         b.state = 'flying';
         b.scareTime = elapsedTime;
       } else {
-        // Hanging upside down with folded wings & subtle breathing sway
+        // Hanging upside down with wrapped 2-joint cloak wings & gentle breathing sway
+        const breath = Math.sin(elapsedTime * 2.1 + b.phase);
+        const twitch = Math.pow(Math.max(0, Math.sin(elapsedTime * 0.75 + b.phase * 2.3)), 14);
         b.group.position.set(b.roostPos[0], b.roostPos[1], b.roostPos[2]);
         b.group.rotation.set(
-          Math.sin(elapsedTime * 1.9 + b.phase) * 0.08,
-          b.phase,
-          Math.PI + Math.cos(elapsedTime * 1.6 + b.phase) * 0.06
+          breath * 0.045,
+          b.phase + twitch * 0.16,
+          Math.PI + Math.cos(elapsedTime * 1.45 + b.phase) * 0.045
         );
-        b.leftWing.rotation.set(0, 0.85, 0);
-        b.rightWing.rotation.set(0, -0.85, 0);
+        const foldBreath = breath * 0.035;
+        b.leftWing.rotation.set(0.14, 1.02 + foldBreath, 0.26);
+        b.rightWing.rotation.set(0.14, -(1.02 + foldBreath), -0.26);
+        if (b.leftWingOuter && b.rightWingOuter) {
+          b.leftWingOuter.rotation.set(0.06, 1.18 - foldBreath * 0.5, -0.18);
+          b.rightWingOuter.rotation.set(0.06, -(1.18 - foldBreath * 0.5), 0.18);
+        }
       }
     } else {
       const flightElapsed = elapsedTime - b.scareTime;
-      const flightDuration = 4.8;
+      const flightDuration = 5.4;
       if (flightElapsed >= flightDuration && !shouldScare) {
         b.state = 'hanging';
       } else {
-        // Flip right-side up, drop from ceiling, and swoop through the cavern flapping wings
-        const flap = Math.sin(elapsedTime * 22.0 + b.phase) * 0.82;
-        b.leftWing.rotation.set(0, 0.05, flap);
-        b.rightWing.rotation.set(0, -0.05, -flap);
-
+        // Smooth takeoff unfurl and gentle return-to-roost fold
+        const takeoffRaw = Math.min(1, flightElapsed / 0.45);
+        const takeoffBlend = takeoffRaw * takeoffRaw * (3 - 2 * takeoffRaw);
         const loopT = Math.min(1, flightElapsed / flightDuration);
-        const returnBlend = loopT > 0.75 && !shouldScare ? (loopT - 0.75) / 0.25 : 0;
-        const orbitAngle = elapsedTime * 2.8 + b.phase;
-        const swoopRadius = 1.65 + (i % 3) * 0.45;
-        const flyX = b.roostPos[0] + Math.cos(orbitAngle) * swoopRadius * (1 - returnBlend);
-        const flyZ = b.roostPos[2] + Math.sin(orbitAngle) * swoopRadius * (1 - returnBlend);
-        const dropDip = Math.sin(Math.min(1, flightElapsed * 1.4) * Math.PI) * 1.35 * (1 - returnBlend);
-        const flyY = b.roostPos[1] - dropDip + Math.sin(elapsedTime * 5.5 + b.phase) * 0.18 * (1 - returnBlend);
+        const returnRaw = loopT > 0.76 && !shouldScare ? (loopT - 0.76) / 0.24 : 0;
+        const returnBlend = returnRaw * returnRaw * (3 - 2 * returnRaw);
+        const flyBlend = takeoffBlend * (1 - returnBlend);
+
+        // Two-joint fluid bat wingbeat: outer wing whips with aerodynamic phase lag behind inner arm
+        const beatPhase = elapsedTime * 16.5 + b.phase;
+        const innerFlap = Math.sin(beatPhase) * 0.78 - 0.06;
+        const outerFlap = Math.sin(beatPhase - 0.85) * 0.58 - 0.1;
+        const wingSweep = Math.cos(beatPhase) * 0.22;
+        const wingPitch = Math.cos(beatPhase) * 0.16;
+
+        b.leftWing.rotation.set(
+          THREE.MathUtils.lerp(0.14, wingPitch, flyBlend),
+          THREE.MathUtils.lerp(1.02, 0.1 + wingSweep, flyBlend),
+          THREE.MathUtils.lerp(0.26, innerFlap, flyBlend)
+        );
+        b.rightWing.rotation.set(
+          THREE.MathUtils.lerp(0.14, wingPitch, flyBlend),
+          THREE.MathUtils.lerp(-1.02, -(0.1 + wingSweep), flyBlend),
+          THREE.MathUtils.lerp(-0.26, -innerFlap, flyBlend)
+        );
+        if (b.leftWingOuter && b.rightWingOuter) {
+          const outerFlexY = Math.max(0, -Math.sin(beatPhase - 0.65)) * 0.34;
+          b.leftWingOuter.rotation.set(
+            THREE.MathUtils.lerp(0.06, -wingPitch * 0.5, flyBlend),
+            THREE.MathUtils.lerp(1.18, outerFlexY, flyBlend),
+            THREE.MathUtils.lerp(-0.18, outerFlap, flyBlend)
+          );
+          b.rightWingOuter.rotation.set(
+            THREE.MathUtils.lerp(0.06, -wingPitch * 0.5, flyBlend),
+            THREE.MathUtils.lerp(-1.18, -outerFlexY, flyBlend),
+            THREE.MathUtils.lerp(0.18, -outerFlap, flyBlend)
+          );
+        }
+
+        const dirSign = (i & 1) === 0 ? 1 : -1;
+        const orbitSpeed = (2.25 + (i % 3) * 0.22) * dirSign;
+        const orbitAngle = flightElapsed * orbitSpeed + b.phase;
+        const swoopRadiusX = (1.55 + (i % 3) * 0.42) * flyBlend;
+        const swoopRadiusZ = (1.35 + ((i + 1) % 3) * 0.38) * flyBlend;
+        const flyX = b.roostPos[0] + Math.cos(orbitAngle) * swoopRadiusX;
+        const flyZ = b.roostPos[2] + Math.sin(orbitAngle) * swoopRadiusZ;
+        const beatLift = -Math.sin(beatPhase) * 0.065 * flyBlend;
+        const dropDip = (0.75 + Math.sin(flightElapsed * 1.9 + b.phase) * 0.38) * flyBlend;
+        const flyY = b.roostPos[1] - dropDip + beatLift;
+
+        // Compute true forward heading tangent so the bat flies head-first & banks into its swoop
+        const velX = -Math.sin(orbitAngle) * orbitSpeed * Math.max(0.25, swoopRadiusX);
+        const velZ = Math.cos(orbitAngle) * orbitSpeed * Math.max(0.25, swoopRadiusZ);
+        const headingYaw = Math.atan2(velX, velZ);
+        const bankRoll = -dirSign * 0.32 * flyBlend;
 
         b.group.position.set(flyX, flyY, flyZ);
         b.group.rotation.set(
-          0.25 * (1 - returnBlend),
-          -orbitAngle + Math.PI * 0.5,
-          THREE.MathUtils.lerp(0, Math.PI, returnBlend)
+          (0.56 + Math.sin(beatPhase) * 0.08) * flyBlend,
+          headingYaw,
+          THREE.MathUtils.lerp(Math.PI, bankRoll, flyBlend)
         );
       }
     }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { addWallTorch } from './indoorScenes';
+import { buildLushCaveMouthGreenery } from '../foliage/surfaceVinesBuilder';
 import type { IslandSceneHandles, TorchLightHandle } from './types';
 import type { CavePortalDescriptor } from '../world/caveSplineBuilder';
 
@@ -551,6 +552,7 @@ export function buildBotwCaveMouth(
   ];
 
   const rockGeos = [boulderA, boulderB, boulderC];
+  const caveRockMeshes: THREE.Mesh[] = [];
   for (const [x, y, z, sx, sy, sz, rx, ry, rz, gi] of archBoulders) {
     const m = new THREE.Mesh(rockGeos[gi % 3], botwStoneMat);
     m.position.set(x, y, z);
@@ -559,11 +561,12 @@ export function buildBotwCaveMouth(
     m.castShadow = true;
     m.receiveShadow = true;
     g.add(m);
+    caveRockMeshes.push(m);
   }
 
   // 1b. Automatic Boulder-Joint Seam Sealer: detects every pair of neighboring boulders & floor crevices
   // and wedges chiseled rock slabs, plush moss cushions, and gnarled root fillets directly into the joints!
-  sealBoulderClusterSeams(
+  const seamRockMeshes = sealBoulderClusterSeams(
     g,
     archBoulders.map(([x, y, z, sx, sy, sz]) => ({ x, y, z, sx, sy, sz })),
     boulderB,
@@ -572,6 +575,7 @@ export function buildBotwCaveMouth(
     browMossMat,
     barkMat
   );
+  caveRockMeshes.push(...seamRockMeshes);
 
   // 2. Sculpted Lush Moss Blankets hugging rock shelves & brow crest
   const mossCushions: Array<[number, number, number, number, number, number, number, boolean]> = [
@@ -659,141 +663,10 @@ export function buildBotwCaveMouth(
     g.add(puff);
   }
 
-  // Gnarled Twisted Tree Roots wrapping across the brow keystone and down both rocky shoulders
-  const gnarledRoots: Array<[THREE.Vector3[], number, number]> = [
-    // Hero sweeping root draping right across the overhanging arch brow!
-    [
-      [
-        new THREE.Vector3(-4.1, 5.1, 0.65),
-        new THREE.Vector3(-2.6, 5.55, 1.28),
-        new THREE.Vector3(-0.9, 5.85, 1.42),
-        new THREE.Vector3(0.95, 6.25, 1.32),
-        new THREE.Vector3(2.45, 6.65, 0.85),
-      ],
-      0.34,
-      0.06,
-    ],
-    // Arch-lip curling offshoot hanging just above cave threshold
-    [
-      [
-        new THREE.Vector3(-1.3, 5.6, 1.36),
-        new THREE.Vector3(-0.35, 5.05, 1.56),
-        new THREE.Vector3(0.45, 4.35, 1.48),
-      ],
-      0.16,
-      0.035,
-    ],
-    // Thick left-shoulder grasping root descending toward base boulder
-    [
-      [
-        new THREE.Vector3(-4.3, 4.95, 0.72),
-        new THREE.Vector3(-4.85, 3.85, 1.52),
-        new THREE.Vector3(-5.05, 2.65, 1.85),
-        new THREE.Vector3(-4.55, 1.35, 2.05),
-        new THREE.Vector3(-3.85, 0.35, 2.25),
-      ],
-      0.32,
-      0.055,
-    ],
-    // Forking mid-left crevice root
-    [
-      [
-        new THREE.Vector3(-4.75, 3.9, 1.45),
-        new THREE.Vector3(-3.7, 3.35, 1.72),
-        new THREE.Vector3(-3.35, 2.35, 1.65),
-        new THREE.Vector3(-3.15, 1.35, 1.52),
-      ],
-      0.19,
-      0.04,
-    ],
-    // Outer-left cascading cliff root
-    [
-      [
-        new THREE.Vector3(-4.55, 4.9, 0.55),
-        new THREE.Vector3(-5.75, 4.05, 1.15),
-        new THREE.Vector3(-6.35, 2.85, 1.55),
-        new THREE.Vector3(-6.45, 1.45, 1.85),
-      ],
-      0.26,
-      0.05,
-    ],
-    // Right-brow root tendril descending down the right stone shoulder
-    [
-      [
-        new THREE.Vector3(4.15, 4.65, 0.95),
-        new THREE.Vector3(4.75, 3.55, 1.52),
-        new THREE.Vector3(5.05, 2.25, 1.75),
-        new THREE.Vector3(4.75, 0.95, 1.95),
-      ],
-      0.17,
-      0.04,
-    ],
-  ];
-  for (const [pts, r0, r1] of gnarledRoots) {
-    g.add(createTaperedCurveMesh(pts, r0, r1, 16, 7, barkMat));
-  }
-
-  // 4. Cascading Hanging Leafy Vines draping from upper-right & upper-left arch overhangs
-  const leafDiamondGeo = new THREE.ConeGeometry(0.16, 0.36, 4);
-  leafDiamondGeo.scale(1.15, 1.0, 0.32);
-
-  const addHangingVine = (anchorX: number, anchorY: number, anchorZ: number, dropLen: number, swayX: number, seedVal: number) => {
-    const pts = [
-      new THREE.Vector3(anchorX, anchorY, anchorZ),
-      new THREE.Vector3(anchorX + swayX * 0.4, anchorY - dropLen * 0.35, anchorZ + 0.14),
-      new THREE.Vector3(anchorX + swayX * 0.85, anchorY - dropLen * 0.7, anchorZ + 0.1),
-      new THREE.Vector3(anchorX + swayX, anchorY - dropLen, anchorZ + 0.04),
-    ];
-    g.add(createTaperedCurveMesh(pts, 0.045, 0.018, 8, 5, vineLeafMidMat));
-    const leafPairs = Math.max(4, Math.round(dropLen * 3.5));
-    const curve = new THREE.CatmullRomCurve3(pts);
-    for (let li = 1; li <= leafPairs; li++) {
-      const u = li / (leafPairs + 0.5);
-      const pt = curve.getPointAt(u);
-      for (const side of [-1, 1]) {
-        const lf = new THREE.Mesh(leafDiamondGeo, (li + seedVal) % 3 === 0 ? vineLeafSunMat : vineLeafMidMat);
-        lf.position.set(pt.x + side * 0.11, pt.y, pt.z + 0.04);
-        lf.rotation.set(0.35, side * 0.55 + seedVal * 0.2, side * 0.78);
-        const s = 0.72 + (1 - u) * 0.42;
-        lf.scale.setScalar(s);
-        g.add(lf);
-      }
-    }
-  };
-
-  addHangingVine(2.25, 5.25, 1.48, 2.35, -0.18, 1);
-  addHangingVine(2.75, 5.15, 1.42, 2.85, 0.12, 2);
-  addHangingVine(3.35, 4.45, 1.46, 1.95, 0.2, 3);
-  addHangingVine(4.15, 3.65, 1.58, 1.75, 0.15, 4);
-  addHangingVine(-2.15, 4.55, 1.44, 1.75, -0.14, 5);
-  addHangingVine(-2.75, 4.35, 1.38, 1.45, -0.08, 6);
-
-  // 5. Lush Base Shrubs, Ferns & Grass Clusters framing left & right entrance boulders
-  const fernBladeGeo = new THREE.ConeGeometry(0.12, 0.58, 4);
-  fernBladeGeo.scale(1.2, 1.0, 0.25);
-  const shrubClusters: Array<[number, number, number, number]> = [
-    [-4.1, 0.25, 2.65, 1.15],
-    [-5.1, 0.55, 2.1, 1.0],
-    [-3.15, 2.15, 1.72, 0.85],
-    [3.85, 0.25, 2.75, 1.1],
-    [5.05, 0.45, 2.25, 0.95],
-    [-3.8, 5.15, 0.95, 0.92],
-    [3.85, 4.45, 0.85, 0.88],
-  ];
-  for (let si = 0; si < shrubClusters.length; si++) {
-    const [sx, sy, sz, sc] = shrubClusters[si];
-    const grp = new THREE.Group();
-    grp.position.set(sx, sy, sz);
-    for (let bi = 0; bi < 7; bi++) {
-      const ang = (bi / 7) * Math.PI * 2 + si * 0.6;
-      const frond = new THREE.Mesh(fernBladeGeo, bi % 2 === 0 ? vineLeafSunMat : vineLeafMidMat);
-      frond.position.set(Math.cos(ang) * 0.24 * sc, 0.24 * sc, Math.sin(ang) * 0.24 * sc);
-      frond.rotation.set(Math.sin(ang) * 0.65, ang, -Math.cos(ang) * 0.65);
-      frond.scale.setScalar(sc * (0.82 + (bi % 3) * 0.16));
-      grp.add(frond);
-    }
-    g.add(grp);
-  }
+  // 4 & 5. Lush Reference-Inspired Cave-Mouth Gnarled Roots, Hanging Ivy Curtains,
+  //        Catenary Archway Vines, Arching Sword Ferns, Broadleaf Floor Plants & Mushrooms
+  //        Projected directly onto the real outer boulder faces via 3D raycasting!
+  buildLushCaveMouthGreenery(g, caveRockMeshes);
 
   // 6. Winding Earthy Entrance Trail & Mossy Stepping-Stones receding into the shadowed cavern arch
   const trailPts = [
@@ -844,11 +717,12 @@ export function sealBoulderClusterSeams(
   mossBrightMat?: THREE.Material,
   barkMat?: THREE.Material,
   clearance?: { halfW: number; height: number; zMin?: number; skipMoss?: boolean }
-): void {
+): THREE.Mesh[] {
   const clearHalfW = clearance?.halfW ?? 2.15;
   const clearH = clearance?.height ?? 3.55;
   const clearZMin = clearance?.zMin ?? -4.8;
   const skipMoss = clearance?.skipMoss ?? false;
+  const rockWedges: THREE.Mesh[] = [];
   let seamCount = 0;
   for (let i = 0; i < boulders.length; i++) {
     const a = boulders[i];
@@ -883,6 +757,7 @@ export function sealBoulderClusterSeams(
       wedge.castShadow = false;
       wedge.receiveShadow = true;
       parent.add(wedge);
+      rockWedges.push(wedge);
 
       // 2. Organic moss cushion fillet nestled along upper/outer joint crease
       if (!skipMoss && mz > -3.8 && my > 0.25) {
@@ -925,6 +800,7 @@ export function sealBoulderClusterSeams(
       seamCount++;
     }
   }
+  return rockWedges;
 }
 
 /**

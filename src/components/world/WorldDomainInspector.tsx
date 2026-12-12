@@ -37,6 +37,7 @@ import { WaterCrossSectionPreview } from './WaterCrossSectionPreview';
 import { EntityKindMeta, ruleSentence } from '../../data/registries';
 import type { MakerStore } from '../../store/useMakerStore';
 import { BUSH_STARTER_RECIPES } from '../../three/foliage/bushMakerBuilder';
+import { resolveSurfaceVineBrushConfig } from '../../three/foliage/surfaceVinesBuilder';
 import { HERO_START_ENTITY_ID } from '../../types/maker';
 import {
   BuildingHouseIcon,
@@ -4329,6 +4330,9 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
       { id: 'cavePlaceDrips', label: 'Add Drips', color: '#38BDF8' },
       { id: 'cavePlaceBats', label: 'Add Bats', color: '#A855F7' },
       { id: 'cavePlaceTorch', label: 'Add Torch', color: '#F97316' },
+      { id: 'paintVines', label: 'Paint Vines', color: '#22C55E' },
+      { id: 'paintRoots', label: 'Paint Roots', color: '#92623A' },
+      { id: 'eraseVines', label: 'Erase Vines', color: '#EF4444' },
     ];
 
     const surfacePresets: Array<{ id: CaveSurfacePresetId; label: string }> = [
@@ -4448,6 +4452,191 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
               );
             })}
           </div>
+
+          {(brush === 'paintVines' || brush === 'paintRoots' || brush === 'eraseVines') && (() => {
+            const vineCfg = resolveSurfaceVineBrushConfig(floraCfg.surfaceVineBrush);
+            const vineCount = terrain.surfaceVines?.length ?? 0;
+            return (
+              <div className="pt-2 border-t-2 border-[#365B43]/60 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLabel
+                    text={
+                      brush === 'paintRoots'
+                        ? 'Surface Root Painter'
+                        : brush === 'eraseVines'
+                          ? 'Erase Painted Vines & Roots'
+                          : 'Surface Vine Painter'
+                    }
+                  />
+                  <span className="text-[10px] font-bold text-[#3C5C47] dark:text-[#9CB0A3] tabular-nums">
+                    {vineCount} {vineCount === 1 ? 'strand' : 'strands'}
+                  </span>
+                </div>
+                <p className="text-[10px] text-[#3C5C47] dark:text-[#9CB0A3] leading-snug">
+                  {brush === 'eraseVines'
+                    ? 'Drag over any painted vines or roots on cave rocks, cliffs, or walls to erase them.'
+                    : 'Drag directly across cave arches, rock ledges, walls, ceilings, or buildings to grow organic 3D vines & roots.'}
+                </p>
+                {brush === 'paintVines' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: 'hangingIvy', label: 'Hanging Ivy' },
+                        { id: 'leafyVine', label: 'Creeping Vine' },
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() =>
+                          patchFloraSettings((cur) => ({
+                            ...cur,
+                            surfaceVineBrush: {
+                              ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                              vineStyle: st.id,
+                            },
+                          }))
+                        }
+                        className={`py-1.5 px-2 rounded-lg text-[10.5px] font-extrabold border-2 ${
+                          vineCfg.vineStyle === st.id
+                            ? 'bg-[#2BB673] border-[#2F503B] text-[#0D1A12]'
+                            : 'bg-[#E6F0E4] dark:bg-[#1B2F23] border-[#365B43] text-slate-800 dark:text-[#CBE0D2]'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {brush === 'paintRoots' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: 'gnarledRoot', label: 'Gnarled Wood' },
+                        { id: 'mossyRoot', label: 'Mossy Roots' },
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() =>
+                          patchFloraSettings((cur) => ({
+                            ...cur,
+                            surfaceVineBrush: {
+                              ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                              rootStyle: st.id,
+                            },
+                          }))
+                        }
+                        className={`py-1.5 px-2 rounded-lg text-[10.5px] font-extrabold border-2 ${
+                          vineCfg.rootStyle === st.id
+                            ? 'bg-[#D99B26] border-[#2F503B] text-[#171C18]'
+                            : 'bg-[#E6F0E4] dark:bg-[#1B2F23] border-[#365B43] text-slate-800 dark:text-[#CBE0D2]'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {brush !== 'eraseVines' && (
+                  <div className="space-y-1.5">
+                    <label className="block space-y-0.5">
+                      <div className="flex justify-between text-[10.5px] font-semibold">
+                        <span>Thickness</span>
+                        <span className="tabular-nums">{Math.round(vineCfg.thickness * 100)} cm</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.04}
+                        max={0.28}
+                        step={0.01}
+                        value={vineCfg.thickness}
+                        onChange={(e) =>
+                          patchFloraSettings((cur) => ({
+                            ...cur,
+                            surfaceVineBrush: {
+                              ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                              thickness: Number(e.target.value),
+                            },
+                          }))
+                        }
+                        className="w-full accent-[#2BB673]"
+                      />
+                    </label>
+                    {brush === 'paintVines' && (
+                      <>
+                        <label className="block space-y-0.5">
+                          <div className="flex justify-between text-[10.5px] font-semibold">
+                            <span>Leafiness</span>
+                            <span className="tabular-nums">{Math.round(vineCfg.leafDensity * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.3}
+                            max={1.5}
+                            step={0.05}
+                            value={vineCfg.leafDensity}
+                            onChange={(e) =>
+                              patchFloraSettings((cur) => ({
+                                ...cur,
+                                surfaceVineBrush: {
+                                  ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                                  leafDensity: Number(e.target.value),
+                                },
+                              }))
+                            }
+                            className="w-full accent-[#2BB673]"
+                          />
+                        </label>
+                        <label className="block space-y-0.5">
+                          <div className="flex justify-between text-[10.5px] font-semibold">
+                            <span>Hanging Drape</span>
+                            <span className="tabular-nums">{vineCfg.hangLength.toFixed(1)}m</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={3.2}
+                            step={0.1}
+                            value={vineCfg.hangLength}
+                            onChange={(e) =>
+                              patchFloraSettings((cur) => ({
+                                ...cur,
+                                surfaceVineBrush: {
+                                  ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                                  hangLength: Number(e.target.value),
+                                },
+                              }))
+                            }
+                            className="w-full accent-[#2BB673]"
+                          />
+                        </label>
+                      </>
+                    )}
+                  </div>
+                )}
+                {vineCount > 0 && (
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => store.undoLastSurfaceVineStroke()}
+                      className="py-1.5 px-2 rounded-lg text-[10.5px] font-extrabold bg-[#E6F0E4] dark:bg-[#1B2F23] border border-[#365B43] text-slate-800 dark:text-[#EFE9DB] hover:border-[#F3C454]"
+                    >
+                      Undo Last
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => store.clearSurfaceVines()}
+                      className="py-1.5 px-2 rounded-lg text-[10.5px] font-extrabold bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/25"
+                    >
+                      Clear All
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Direct Brush Size, Quick Tunnel Presets, Falloff & Strength inside Caves Panel */}
           <div className="pt-2 border-t-2 border-[#365B43]/60 space-y-2">
@@ -7733,6 +7922,9 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
       { id: 'scatterFlower', label: 'Flowers' },
       { id: 'scatterPlant', label: 'Plants' },
       { id: 'scatterCustom', label: 'Custom GLB' },
+      { id: 'paintVines', label: 'Paint Vines' },
+      { id: 'paintRoots', label: 'Paint Roots' },
+      { id: 'eraseVines', label: 'Erase Vines' },
     ];
     const savedFlowers = store.customAssets.filter(
       (a) => a.category === 'plant' && a.plantSubKind === 'flower'
@@ -7801,7 +7993,7 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
 
           <label className="block space-y-0.5">
             <div className="flex justify-between text-[11px] font-semibold">
-              <span>Scatter Radius</span>
+              <span>{brush === 'eraseVines' ? 'Erase Radius' : 'Scatter Radius'}</span>
               <span className="tabular-nums">{brushRadius.toFixed(0)}m</span>
             </div>
             <input
@@ -7815,6 +8007,195 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
             />
           </label>
         </div>
+
+        {(brush === 'paintVines' || brush === 'paintRoots' || brush === 'eraseVines') && (() => {
+          const vineCfg = resolveSurfaceVineBrushConfig(floraCfg.surfaceVineBrush);
+          const vineCount = terrain.surfaceVines?.length ?? 0;
+          return (
+            <div className="p-3 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <FieldLabel
+                  text={
+                    brush === 'paintRoots'
+                      ? 'Surface Root Painter'
+                      : brush === 'eraseVines'
+                        ? 'Erase Painted Vines & Roots'
+                        : 'Surface Vine Painter'
+                  }
+                />
+                <span className="text-[10.5px] font-bold text-[#3C5C47] dark:text-[#9CB0A3] tabular-nums">
+                  {vineCount} {vineCount === 1 ? 'strand' : 'strands'}
+                </span>
+              </div>
+              <p className="text-[10.5px] text-[#3C5C47] dark:text-[#9CB0A3] leading-snug">
+                {brush === 'eraseVines'
+                  ? 'Drag across painted vines or roots on any rock, cliff, cave, or building to erase them.'
+                  : 'Drag directly onto any 3D surface — cave arches, cliffs, boulders, buildings, or ground — to grow clinging vines & roots.'}
+              </p>
+
+              {brush === 'paintVines' && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { id: 'hangingIvy', label: 'Hanging Ivy' },
+                      { id: 'leafyVine', label: 'Creeping Vine' },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() =>
+                        patchFloraSettings((cur) => ({
+                          ...cur,
+                          surfaceVineBrush: {
+                            ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                            vineStyle: st.id,
+                          },
+                        }))
+                      }
+                      className={`py-1.5 px-2 rounded-xl text-[11px] font-extrabold border-2 ${
+                        vineCfg.vineStyle === st.id
+                          ? 'bg-[#2BB673] border-[#2F503B] text-[#0D1A12]'
+                          : 'bg-[#E6F0E4] dark:bg-[#1B2F23] border-[#365B43] text-slate-800 dark:text-[#CBE0D2]'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {brush === 'paintRoots' && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { id: 'gnarledRoot', label: 'Gnarled Wood' },
+                      { id: 'mossyRoot', label: 'Mossy Roots' },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() =>
+                        patchFloraSettings((cur) => ({
+                          ...cur,
+                          surfaceVineBrush: {
+                            ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                            rootStyle: st.id,
+                          },
+                        }))
+                      }
+                      className={`py-1.5 px-2 rounded-xl text-[11px] font-extrabold border-2 ${
+                        vineCfg.rootStyle === st.id
+                          ? 'bg-[#D99B26] border-[#2F503B] text-[#171C18]'
+                          : 'bg-[#E6F0E4] dark:bg-[#1B2F23] border-[#365B43] text-slate-800 dark:text-[#CBE0D2]'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {brush !== 'eraseVines' && (
+                <div className="space-y-2">
+                  <label className="block space-y-0.5">
+                    <div className="flex justify-between text-[11px] font-semibold">
+                      <span>Thickness</span>
+                      <span className="tabular-nums">{Math.round(vineCfg.thickness * 100)} cm</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.04}
+                      max={0.28}
+                      step={0.01}
+                      value={vineCfg.thickness}
+                      onChange={(e) =>
+                        patchFloraSettings((cur) => ({
+                          ...cur,
+                          surfaceVineBrush: {
+                            ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                            thickness: Number(e.target.value),
+                          },
+                        }))
+                      }
+                      className="w-full accent-[#2BB673]"
+                    />
+                  </label>
+                  {brush === 'paintVines' && (
+                    <>
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-[11px] font-semibold">
+                          <span>Leafiness</span>
+                          <span className="tabular-nums">{Math.round(vineCfg.leafDensity * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.3}
+                          max={1.5}
+                          step={0.05}
+                          value={vineCfg.leafDensity}
+                          onChange={(e) =>
+                            patchFloraSettings((cur) => ({
+                              ...cur,
+                              surfaceVineBrush: {
+                                ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                                leafDensity: Number(e.target.value),
+                              },
+                            }))
+                          }
+                          className="w-full accent-[#2BB673]"
+                        />
+                      </label>
+                      <label className="block space-y-0.5">
+                        <div className="flex justify-between text-[11px] font-semibold">
+                          <span>Hanging Drape</span>
+                          <span className="tabular-nums">{vineCfg.hangLength.toFixed(1)}m</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={3.2}
+                          step={0.1}
+                          value={vineCfg.hangLength}
+                          onChange={(e) =>
+                            patchFloraSettings((cur) => ({
+                              ...cur,
+                              surfaceVineBrush: {
+                                ...resolveSurfaceVineBrushConfig(cur.surfaceVineBrush),
+                                hangLength: Number(e.target.value),
+                              },
+                            }))
+                          }
+                          className="w-full accent-[#2BB673]"
+                        />
+                      </label>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {vineCount > 0 && (
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => store.undoLastSurfaceVineStroke()}
+                    className="py-1.5 px-2 rounded-xl text-[11px] font-extrabold bg-[#E6F0E4] dark:bg-[#1B2F23] border border-[#365B43] text-slate-800 dark:text-[#EFE9DB] hover:border-[#F3C454]"
+                  >
+                    Undo Last
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => store.clearSurfaceVines()}
+                    className="py-1.5 px-2 rounded-xl text-[11px] font-extrabold bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/25"
+                  >
+                    Clear All
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="grid grid-cols-3 gap-1.5">
           <button

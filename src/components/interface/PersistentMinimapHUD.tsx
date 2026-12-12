@@ -1150,7 +1150,15 @@ export const PersistentMinimapHUD: React.FC<{ store: MakerStore }> = React.memo(
     return buildSvgFogRunPath(snap.data, EXPLORE_GRID_SIZE, minU, maxU, minV, maxV);
   }, [isPlaying, currentProject, displayLevel, fogRevision]);
 
-  if (!currentProject || !currentLevel || !displayLevel || !isPlaying || playModalOpen || worldBuilderStudioOpen) {
+  if (
+    !currentProject ||
+    !currentLevel ||
+    !displayLevel ||
+    !isPlaying ||
+    playModalOpen ||
+    worldBuilderStudioOpen ||
+    (displayLevel.minimalPlayControlsOnly && displayLevel.name !== 'Maplebrook Hollow')
+  ) {
     return null;
   }
 

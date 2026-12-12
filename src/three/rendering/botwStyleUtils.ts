@@ -351,37 +351,48 @@ export function attachBotwPainterlyShader(
     const sunN = normalize(u.uSunDir);
     const ndl = dot(nW, sunN);
 
-    // Soft sky-facing grazing rim highlight (subtle painted catchlight, never a dark outline)
-    const fresnel = pow(float(1.0).sub(clamp(abs(dot(nW, viewDir)), 0.0, 1.0)), 3.1);
-    const skyFacing = smoothstep(-0.22, 0.72, nW.y);
-    const sunWrap = clamp(ndl.mul(0.5).add(0.5), 0.0, 1.0);
-    const rimTint = mix(u.uRimColor, u.uSunColor, 0.25);
-    const rimGlow = rimTint
-      .mul(mix(vec3(1.0), diffuseColor.rgb, 0.25))
+    // Soft sky-facing grazing rim highlight + convex beveled-edge catchlight (no dark outlines)
+    const ndv = clamp(abs(dot(nW, viewDir)), 0.0, 1.0);
+    const fresnel = pow(float(1.0).sub(ndv), 2.75);
+    const skyFacing = smoothstep(-0.26, 0.72, nW.y);
+    const halfLambert = pow(clamp(ndl.mul(0.5).add(0.5), 0.0, 1.0), 2.0);
+    const tintColor = mix(u.uRimColor, u.uSunColor, 0.3);
+    const rimGlow = tintColor
+      .mul(mix(vec3(1.0), diffuseColor.rgb, 0.28))
       .mul(fresnel)
-      .mul(skyFacing)
-      .mul(float(0.45).add(sunWrap.mul(0.55)))
+      .mul(float(0.45).add(skyFacing.mul(0.55)))
+      .mul(float(0.42).add(halfLambert.mul(0.58)))
       .mul(u.uRimStrength)
       .mul(rimScale);
 
-    // Painterly shadow lift: keep near shadows soft and luminous with cool sky tint, expanding into distant hazy layers
+    // Half-Lambert wrapped diffuse fill: eliminates harsh 90-degree terminator snaps on timber, stone & plaster
+    const wrapDelta = clamp(halfLambert.sub(max(0.0, ndl)), 0.0, 0.65);
+    const wrapDiffuse = diffuseColor.rgb
+      .mul(mix(u.uSunColor, u.uSkyMid, 0.3))
+      .mul(wrapDelta)
+      .mul(0.24)
+      .mul(float(1.0).sub(u.uNightFactor.mul(0.75)));
+
+    // Warm purple/blue ambient shadow bounce (replaces muddy black/grey shadows across architecture & terrain)
     const camDistToObj = length(cameraPosition.sub(positionWorld));
     const shadowDistFade = mix(float(1.0), float(1.42), smoothstep(18.0, 118.0, camDistToObj));
-    const shadowMask = clamp(float(0.52).sub(ndl.mul(0.52)), 0.0, 1.0);
+    const shadowBounceColor = mix(vec3(0.26, 0.21, 0.41), u.uShadowCoolColor, 0.42);
+    const shadowMask = pow(clamp(float(1.0).sub(halfLambert), 0.0, 1.0), 0.85);
     const coolShadowLift = diffuseColor.rgb
-      .mul(u.uShadowCoolColor)
+      .mul(shadowBounceColor)
       .mul(shadowMask)
       .mul(u.uShadowLiftStrength)
+      .mul(1.22)
       .mul(shadowScale)
       .mul(shadowDistFade);
 
-    let built = rimGlow.add(coolShadowLift);
+    let built = rimGlow.add(wrapDiffuse).add(coolShadowLift);
 
     if (isFoliage || isSubsurface) {
       // Physically motivated wrap + view-thickness Subsurface Scattering (SSS)
       const wrapLight = clamp(ndl.add(0.45).div(1.45), 0.0, 1.0);
       const backLit = pow(max(0.0, dot(viewDir, sunN.negate())), isFoliage ? 2.4 : 3.2);
-      const edgeGlow = pow(float(1.0).sub(clamp(abs(dot(nW, viewDir)), 0.0, 1.0)), 2.2);
+      const edgeGlow = pow(float(1.0).sub(ndv), 2.2);
       const thicknessScatter = backLit.mul(0.72).add(edgeGlow.mul(0.2)).add(wrapLight.mul(0.18));
       const sunRgb = vec3(u.uSunColor.r, u.uSunColor.g, u.uSunColor.b);
       const sssTint = isFoliage ? sunRgb : mix(sunRgb, vec3(1.0, 0.56, 0.42), 0.48);
@@ -390,9 +401,9 @@ export function attachBotwPainterlyShader(
         .mul(thicknessScatter)
         .mul(u.uTranslucencyStrength)
         .mul(sssScale);
-      built = min(built.add(sss), vec3(0.46));
+      built = min(built.add(sss), vec3(0.48));
     } else {
-      built = min(built, vec3(0.48));
+      built = min(built, vec3(0.5));
     }
 
     if (!skipWorldSnow) {

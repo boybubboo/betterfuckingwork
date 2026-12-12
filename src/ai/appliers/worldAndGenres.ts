@@ -77,6 +77,7 @@ import type {
 import {
   DrivingChasmGap,
   DrivingWaypoints,
+  IslandRiver,
   IslandTerrain,
   applyMountainCaveToTerrain,
   applyRoadSplineToTerrain,
@@ -1636,35 +1637,60 @@ export function applyRpgAiToStore(
       newEntities.push(companionEnt);
     });
 
-    // 2. Full-Sized Walk-In Buildings (taverns, blacksmith, cottages, shrines, temples, sci-fi & modern halls)
+    // 2. Full-Sized Walk-In Buildings (taverns, blacksmiths, bakeries, butchers, apothecaries, greengrocers, cottages, watchtowers, shrines, temples, sci-fi & modern halls)
     let placedTavernPos: [number, number] | null = null;
     let placedCottagePos: [number, number] | null = null;
-    rawBuildings.slice(0, 8).forEach((bRaw, idx) => {
+    const rpgBuildingCenters: { x: number; z: number }[] = [];
+    rawBuildings.slice(0, 10).forEach((bRaw, idx) => {
       if (!bRaw || typeof bRaw !== 'object') return;
       const b = bRaw as Record<string, unknown>;
       const bKind = typeof b.kind === 'string' ? b.kind : 'cottage';
+      const isWatchtower = bKind === 'watchtower';
       const defaultPos: [number, number] =
         bKind === 'tavern'
           ? [-14, 12]
           : bKind === 'blacksmith'
           ? [14, 11]
+          : bKind === 'bakery'
+          ? [-16, 26]
+          : bKind === 'butcher'
+          ? [16, 25]
+          : bKind === 'apothecary'
+          ? [-26, 4]
+          : bKind === 'greengrocer'
+          ? [26, 4]
+          : bKind === 'watchtower'
+          ? [0, 32]
           : bKind === 'temple' || bKind === 'shrine'
           ? [0, -33]
           : [-16.5, -1.5];
       let bx = num(b.x, defaultPos[0], -45, 45);
       let bz = num(b.z, defaultPos[1], -45, 36);
-      // Quality safeguard: keep buildings out of the river gorge channel (z in [-21, -7]) and central bridge road
-      if (!isInterior && bz > -22 && bz < -6) {
+      // Quality safeguard: keep buildings strictly out of the river gorge channel (z in [-23, -5]) and central bridge road
+      if (!isInterior && bz > -23 && bz < -5) {
         bz = bz >= -14 ? 10 : -32;
       }
-      if (!isInterior && Math.abs(bx) < 8 && bz > -8) {
+      if (!isInterior && Math.abs(bx) < 8 && bz > -8 && !isWatchtower) {
         bx = idx % 2 === 0 ? -14 : 14;
       }
-      if (!isInterior && lvl.terrain) {
-        const safe = findSafeDryPlacement(lvl.terrain, bx, bz, 5.5);
+      if (!isInterior && updatedTerrain) {
+        const footR = isWatchtower ? 4.2 : 7.2;
+        const safe = findSafeDryPlacement(
+          updatedTerrain,
+          bx,
+          bz,
+          isWatchtower ? 5.5 : 7.5,
+          footR,
+          rpgBuildingCenters,
+          isWatchtower ? 11.5 : 15.5
+        );
+        if (!safe.foundDry) return;
         bx = safe.x;
         bz = safe.z;
+        updatedTerrain = flattenAiBuildingPad(updatedTerrain, bx, bz, isWatchtower ? 3.8 : 6.8);
+        nextLevel.terrain = updatedTerrain;
       }
+      rpgBuildingCenters.push({ x: bx, z: bz });
       if (bKind === 'tavern' && !placedTavernPos) placedTavernPos = [bx, bz];
       if (bKind === 'cottage' && !placedCottagePos) placedCottagePos = [bx, bz];
 
@@ -1675,6 +1701,16 @@ export function applyRpgAiToStore(
           ? 'Golden Acorn Walk-In Tavern'
           : bKind === 'blacksmith'
           ? 'Ironhearth Walk-In Blacksmith Forge'
+          : bKind === 'bakery'
+          ? 'Honeycrust Storybook Bakery'
+          : bKind === 'butcher'
+          ? "Old Butcher's Storybook Shop"
+          : bKind === 'apothecary'
+          ? 'Thornwood Storybook Apothecary'
+          : bKind === 'greengrocer'
+          ? 'Harvest Storybook Greengrocer'
+          : bKind === 'watchtower'
+          ? 'Storybook Village Watchtower'
           : bKind === 'scifiBuilding'
           ? 'Walk-In Sci-Fi Command Outpost'
           : bKind === 'modernBuilding'
@@ -1683,9 +1719,9 @@ export function applyRpgAiToStore(
       const pt = atWorld(bx, bz);
       const bRot = !isInterior && bx < -8 && bz < 6 ? 90 : !isInterior && bx > 8 && bz < 6 ? -90 : 0;
       const propEnt = createEntity('prop', bName, pt.x, pt.y, {
-        notes: `RPG Building: ${bKind}`,
+        notes: isWatchtower ? 'RPG Prop: watchtower' : `RPG Building: ${bKind}`,
         rotation: bRot, // Face front door toward the village street instead of adjacent building walls
-        scale: Math.max(1.0, num(b.scale, 1.0, 1.0, 1.28)),
+        scale: isWatchtower ? num(b.scale, 1.0, 0.9, 1.2) : Math.max(1.0, num(b.scale, 1.0, 1.0, 1.28)),
       });
       newEntities.push(propEnt);
     });
@@ -1760,6 +1796,30 @@ export function applyRpgAiToStore(
       if (kind === 'rakingVillager') hasRakingVillager = true;
       if (kind === 'hangingLampPost') hasHangingLamps = true;
       if (kind === 'fence') fenceCount++;
+
+      // Dry-land placement guard for all non-water RPG props (bridges and riverbank watermills are exempt)
+      const isWaterNativeProp =
+        kind === 'stoneArchBridge' || kind === 'ropeBridge' || kind === 'watermill';
+      if (!isInterior && !isWaterNativeProp && updatedTerrain) {
+        const isLargeStructure = kind === 'windmill' || kind === 'watchtower';
+        const safe = findSafeDryPlacement(
+          updatedTerrain,
+          px,
+          pz,
+          isLargeStructure ? 6.0 : 3.5,
+          isLargeStructure ? 4.2 : 1.6,
+          isLargeStructure ? rpgBuildingCenters : undefined,
+          isLargeStructure ? 12.0 : 0
+        );
+        if (isLargeStructure && !safe.foundDry) return;
+        px = safe.x;
+        pz = safe.z;
+        if (isLargeStructure) {
+          updatedTerrain = flattenAiBuildingPad(updatedTerrain, px, pz, 3.8);
+          nextLevel.terrain = updatedTerrain;
+          rpgBuildingCenters.push({ x: px, z: pz });
+        }
+      }
 
       const pt = atWorld(px, pz);
       if (kind === 'roadVillager') {
@@ -2052,19 +2112,31 @@ export function applyRpgAiToStore(
   );
 }
 
-function isPointInWaterBody(
+function isSinglePointWet(
   terrain: TerrainData,
   x: number,
   z: number,
-  safetyMargin = 4.5
+  safetyMargin: number
 ): boolean {
   const sampledH = sampleTerrainHeight(terrain, x, z);
-  if (sampledH <= IslandTerrain.waterLevel + 0.65) {
+  if (sampledH <= IslandTerrain.waterLevel + 1.05) {
     return true;
+  }
+
+  // On Floating Island / Maplebrook Hollow natural island terrains, also guard against IslandRiver
+  if (
+    typeof terrain.worldRadius === 'number' &&
+    terrain.worldRadius >= 260 &&
+    !terrain.proceduralConfig
+  ) {
+    if (IslandRiver.distanceTo(x, z) < 7.8 + safetyMargin) {
+      return true;
+    }
   }
 
   const bodies = terrain.waterBodies ?? [];
   for (const wb of bodies) {
+    const wbSurfaceY = IslandTerrain.waterLevel + (wb.waterLevelOffset ?? 0);
     if (wb.kind === 'river' || wb.kind === 'stream') {
       const pts: [number, number][] =
         wb.points && wb.points.length >= 2
@@ -2073,7 +2145,7 @@ function isPointInWaterBody(
               [wb.center[0] - wb.radiusX * 0.5, wb.center[1]] as [number, number],
               [wb.center[0] + wb.radiusX * 0.5, wb.center[1]] as [number, number],
             ];
-      const riverHalfWidth = Math.max(2.0, wb.width * 0.5) + safetyMargin;
+      const riverHalfWidth = Math.max(2.2, (wb.width ?? 8) * 0.5) + safetyMargin;
       for (let i = 0; i < pts.length - 1; i++) {
         const [x1, z1] = pts[i];
         const [x2, z2] = pts[i + 1];
@@ -2098,39 +2170,191 @@ function isPointInWaterBody(
       if (normDist <= 1.0) {
         return true;
       }
+      if (
+        sampledH <= wbSurfaceY + 0.9 &&
+        Math.hypot((x - wb.center[0]) / (rx + 4), (z - wb.center[1]) / (rz + 4)) <= 1.0
+      ) {
+        return true;
+      }
     }
   }
 
   return false;
 }
 
-function findSafeDryPlacement(
+function isPointInWaterBody(
+  terrain: TerrainData,
+  x: number,
+  z: number,
+  safetyMargin = 4.5,
+  footprintRadius = 0
+): boolean {
+  if (isSinglePointWet(terrain, x, z, safetyMargin)) {
+    return true;
+  }
+  if (footprintRadius > 0.25) {
+    const edgeMargin = Math.max(2.4, safetyMargin * 0.55);
+    const diag = footprintRadius * 0.78;
+    const offsets: [number, number][] = [
+      [footprintRadius, 0],
+      [-footprintRadius, 0],
+      [0, footprintRadius],
+      [0, -footprintRadius],
+      [diag, diag],
+      [-diag, diag],
+      [diag, -diag],
+      [-diag, -diag],
+    ];
+    let minH = sampleTerrainHeight(terrain, x, z);
+    let maxH = minH;
+    for (const [ox, oz] of offsets) {
+      const sx = x + ox;
+      const sz = z + oz;
+      if (isSinglePointWet(terrain, sx, sz, edgeMargin)) {
+        return true;
+      }
+      const sh = sampleTerrainHeight(terrain, sx, sz);
+      if (sh < minH) minH = sh;
+      if (sh > maxH) maxH = sh;
+    }
+    // Reject steep water-edge dropoffs where part of a building foundation would hang into a bank
+    if (maxH - minH > 4.2 && minH < IslandTerrain.waterLevel + 2.0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function findSafeDryPlacement(
   terrain: TerrainData,
   startX: number,
   startZ: number,
-  safetyMargin = 6.0
-): { x: number; z: number } {
-  if (!isPointInWaterBody(terrain, startX, startZ, safetyMargin)) {
-    return { x: startX, z: startZ };
+  safetyMargin = 6.0,
+  footprintRadius = 0,
+  existingCenters?: { x: number; z: number }[],
+  minSpacing = 0
+): { x: number; z: number; foundDry: boolean } {
+  const terrainRadius = getTerrainRadius(terrain);
+  const maxBound = Math.max(95, Math.min(terrainRadius - 14, 380));
+
+  const isSpacedOk = (tx: number, tz: number): boolean => {
+    if (!existingCenters || minSpacing <= 0) return true;
+    for (const c of existingCenters) {
+      if (Math.hypot(tx - c.x, tz - c.z) < minSpacing) return false;
+    }
+    return true;
+  };
+
+  if (
+    Math.abs(startX) <= maxBound &&
+    Math.abs(startZ) <= maxBound &&
+    !isPointInWaterBody(terrain, startX, startZ, safetyMargin, footprintRadius) &&
+    isSpacedOk(startX, startZ)
+  ) {
+    return { x: startX, z: startZ, foundDry: true };
   }
 
-  for (let r = 4; r <= 65; r += 2.5) {
-    const angleSteps = Math.max(12, Math.floor(r * 2.4));
+  let fallbackDry: { x: number; z: number } | null = null;
+  const maxSearchR = Math.min(96, maxBound * 0.85);
+  for (let r = 4; r <= maxSearchR; r += 3.0) {
+    const angleSteps = Math.max(12, Math.floor(r * 2.2));
     for (let a = 0; a < angleSteps; a++) {
       const theta = (a / angleSteps) * Math.PI * 2;
       const testX = startX + Math.cos(theta) * r;
       const testZ = startZ + Math.sin(theta) * r;
-      if (Math.abs(testX) > 115 || Math.abs(testZ) > 115) continue;
-      if (!isPointInWaterBody(terrain, testX, testZ, safetyMargin)) {
+      if (Math.abs(testX) > maxBound || Math.abs(testZ) > maxBound) continue;
+      if (!isSpacedOk(testX, testZ)) continue;
+      if (!isPointInWaterBody(terrain, testX, testZ, safetyMargin, footprintRadius)) {
         const h = sampleTerrainHeight(terrain, testX, testZ);
-        if (h >= IslandTerrain.waterLevel + 1.2) {
-          return { x: testX, z: testZ };
+        if (h >= IslandTerrain.waterLevel + 1.25) {
+          const probeR = Math.max(2.5, footprintRadius * 0.75);
+          const slopeSpan =
+            Math.max(
+              Math.abs(sampleTerrainHeight(terrain, testX + probeR, testZ) - h),
+              Math.abs(sampleTerrainHeight(terrain, testX - probeR, testZ) - h),
+              Math.abs(sampleTerrainHeight(terrain, testX, testZ + probeR) - h),
+              Math.abs(sampleTerrainHeight(terrain, testX, testZ - probeR) - h)
+            );
+          if (slopeSpan <= 2.4) {
+            return { x: testX, z: testZ, foundDry: true };
+          }
+          if (!fallbackDry) {
+            fallbackDry = { x: testX, z: testZ };
+          }
         }
       }
     }
   }
 
-  return { x: startX, z: startZ };
+  if (fallbackDry) {
+    return { x: fallbackDry.x, z: fallbackDry.z, foundDry: true };
+  }
+  return { x: startX, z: startZ, foundDry: false };
+}
+
+function flattenAiBuildingPad(
+  terrain: TerrainData,
+  wx: number,
+  wz: number,
+  halfRadius: number
+): TerrainData {
+  const size = terrain.size;
+  const width = size + 1;
+  const radius = getTerrainRadius(terrain);
+  const step = (2 * radius) / size;
+  const invStep = 1 / step;
+  const heights = [...terrain.heights];
+
+  const samples: number[] = [];
+  for (let ix = -1; ix <= 1; ix++) {
+    for (let iz = -1; iz <= 1; iz++) {
+      samples.push(sampleTerrainHeight(terrain, wx + ix * halfRadius * 0.7, wz + iz * halfRadius * 0.7));
+    }
+  }
+  samples.sort((a, b) => a - b);
+  const medianH = samples[Math.floor(samples.length * 0.5)] ?? IslandTerrain.waterLevel + 1.6;
+  const targetH = Math.max(IslandTerrain.waterLevel + 1.35, medianH);
+
+  const flatR = halfRadius + 1.6;
+  const blendR = flatR + 6.5;
+  const blendSq = blendR * blendR;
+  const r0 = Math.max(0, Math.floor((wz - blendR + radius) * invStep));
+  const r1 = Math.min(size, Math.ceil((wz + blendR + radius) * invStep));
+  const c0 = Math.max(0, Math.floor((wx - blendR + radius) * invStep));
+  const c1 = Math.min(size, Math.ceil((wx + blendR + radius) * invStep));
+  const quintic = (t: number) => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * c * (c * (c * 6 - 15) + 10);
+  };
+
+  for (let row = r0; row <= r1; row++) {
+    const vz = -radius + row * step;
+    const dz = vz - wz;
+    const dzSq = dz * dz;
+    const rowOff = row * width;
+    for (let col = c0; col <= c1; col++) {
+      const vx = -radius + col * step;
+      const dx = vx - wx;
+      const dSq = dx * dx + dzSq;
+      if (dSq > blendSq) continue;
+      // Never fill in riverbeds or water bodies when leveling a nearby building pad
+      if (isSinglePointWet(terrain, vx, vz, 1.5)) continue;
+      const d = Math.sqrt(dSq);
+      const idx = rowOff + col;
+      if (d <= flatR) {
+        heights[idx] = targetH;
+      } else {
+        const s = quintic((d - flatR) / Math.max(0.01, blendR - flatR));
+        heights[idx] = targetH * (1 - s) + heights[idx] * s;
+      }
+    }
+  }
+
+  return {
+    ...terrain,
+    heights,
+    revision: terrain.revision + 1,
+  };
 }
 
 function getClosestRoadPointAndNormal(
@@ -2209,10 +2433,25 @@ export function applyWorldTerraformToStore(
     ['meadow', 'island', 'forest', 'snow', 'desert', 'cave', 'swamp', 'night'],
     modifyExisting ? lvl.biome : oceanOnly ? 'island' : 'meadow'
   );
+  const rawLandmarksPreview = Array.isArray(raw.landmarks) ? raw.landmarks : [];
+  const hasStorybookVillageLandmark = rawLandmarksPreview.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const k = String((entry as Record<string, unknown>).kind ?? '');
+    return (
+      k === 'tavern' ||
+      k === 'blacksmith' ||
+      k === 'bakery' ||
+      k === 'butcher' ||
+      k === 'apothecary' ||
+      k === 'greengrocer' ||
+      k === 'cottage' ||
+      k === 'watchtower'
+    );
+  });
   const sky = oneOf<SkyPresetId>(
     raw.sky,
     ['sunny', 'golden', 'night', 'mist', 'storm', 'cave'],
-    modifyExisting ? lvl.sky : 'sunny'
+    modifyExisting ? lvl.sky : hasStorybookVillageLandmark ? 'golden' : 'sunny'
   );
   const weather = oneOf<WeatherKind>(
     raw.weather,
@@ -2746,17 +2985,27 @@ export function applyWorldTerraformToStore(
       return;
     }
 
-    // 3. Full-Sized Walk-In Enterable Architecture (Tavern, Blacksmith, Cottage, Windmill, Shrines)
+    // 3. Full-Sized Walk-In Enterable Storybook Architecture (Tavern, Blacksmith, Bakery, Butcher, Apothecary, Greengrocer, Cottage, Watchtower, Windmill, Shrines)
     if (
       lKind === 'tavern' ||
       lKind === 'blacksmith' ||
+      lKind === 'bakery' ||
+      lKind === 'butcher' ||
+      lKind === 'apothecary' ||
+      lKind === 'greengrocer' ||
       lKind === 'cottage' ||
+      lKind === 'watchtower' ||
       lKind === 'windmill' ||
       lKind === 'shrine' ||
       lKind === 'temple' ||
       lKind === 'scifiBuilding' ||
       lKind === 'modernBuilding'
     ) {
+      const isTowerOrMill = lKind === 'watchtower' || lKind === 'windmill';
+      const footRadius = isTowerOrMill ? 4.4 : 7.4;
+      const waterMargin = isTowerOrMill ? 6.0 : 7.8;
+      const minSpacing = isTowerOrMill ? 12.0 : 15.5;
+
       let nearestRoadInfo: {
         road: RoadSpline;
         pt: [number, number];
@@ -2780,30 +3029,30 @@ export function applyWorldTerraformToStore(
         const toRawX = rawX - pt[0];
         const toRawZ = rawZ - pt[1];
         let preferredSide = (toRawX * normal[0] + toRawZ * normal[1]) >= 0 ? 1 : -1;
-        const setback = Math.max(9.0, Math.min(12.5, (nearestRoadInfo.road.width ?? 3.0) * 0.5 + 8.5));
+        const setback = Math.max(9.5, Math.min(13.0, (nearestRoadInfo.road.width ?? 3.0) * 0.5 + 8.8));
 
         let candX = pt[0] + normal[0] * (preferredSide * setback);
         let candZ = pt[1] + normal[1] * (preferredSide * setback);
 
-        // If preferred side is in water or steep riverbank, flip to opposite side of the road!
-        if (isPointInWaterBody(nextTerrain, candX, candZ, 5.5)) {
+        // If preferred side touches water or a steep riverbank, flip to opposite side of the road!
+        if (isPointInWaterBody(nextTerrain, candX, candZ, waterMargin, footRadius)) {
           const oppX = pt[0] - normal[0] * (preferredSide * setback);
           const oppZ = pt[1] - normal[1] * (preferredSide * setback);
-          if (!isPointInWaterBody(nextTerrain, oppX, oppZ, 5.5)) {
+          if (!isPointInWaterBody(nextTerrain, oppX, oppZ, waterMargin, footRadius)) {
             candX = oppX;
             candZ = oppZ;
             preferredSide = -preferredSide;
           }
         }
 
-        // Ensure uniform spacing along road (at least 14.5m apart from previously placed buildings)
+        // Ensure uniform spacing along road (at least 15.5m apart from previously placed buildings)
         let attempts = 0;
         while (attempts < 6) {
           const tooClose = placedBuildingCenters.some(
-            (b) => Math.hypot(candX - b.x, candZ - b.z) < 14.5
+            (b) => Math.hypot(candX - b.x, candZ - b.z) < minSpacing
           );
           if (!tooClose) break;
-          const slideOffset = (attempts % 2 === 0 ? 1 : -1) * (15.0 * Math.ceil((attempts + 1) / 2));
+          const slideOffset = (attempts % 2 === 0 ? 1 : -1) * (16.0 * Math.ceil((attempts + 1) / 2));
           const nextRoadPtX = pt[0] + tangent[0] * slideOffset;
           const nextRoadPtZ = pt[1] + tangent[1] * slideOffset;
           candX = nextRoadPtX + normal[0] * (preferredSide * setback);
@@ -2811,7 +3060,16 @@ export function applyWorldTerraformToStore(
           attempts++;
         }
 
-        const safe = findSafeDryPlacement(nextTerrain, candX, candZ, 5.5);
+        const safe = findSafeDryPlacement(
+          nextTerrain,
+          candX,
+          candZ,
+          waterMargin,
+          footRadius,
+          placedBuildingCenters,
+          minSpacing
+        );
+        if (!safe.foundDry) return;
         finalWorldX = safe.x;
         finalWorldZ = safe.z;
 
@@ -2822,24 +3080,22 @@ export function applyWorldTerraformToStore(
           finalRotRad = Math.atan2(toRoadX, toRoadZ);
         }
       } else {
-        // Rural / Wilderness context: naturally interspersed across clearings
-        let candX = rawX;
-        let candZ = rawZ;
-        let attempts = 0;
-        while (attempts < 5) {
-          const tooClose = placedBuildingCenters.some(
-            (b) => Math.hypot(candX - b.x, candZ - b.z) < 14.0
-          );
-          if (!tooClose) break;
-          candX += attempts % 2 === 0 ? 18 : -18;
-          candZ += attempts > 2 ? 16 : -16;
-          attempts++;
-        }
-        const safe = findSafeDryPlacement(nextTerrain, candX, candZ, 6.0);
+        // Rural / Wilderness context: naturally interspersed across clearings, strictly on dry land
+        const safe = findSafeDryPlacement(
+          nextTerrain,
+          rawX,
+          rawZ,
+          waterMargin,
+          footRadius,
+          placedBuildingCenters,
+          minSpacing
+        );
+        if (!safe.foundDry) return;
         finalWorldX = safe.x;
         finalWorldZ = safe.z;
       }
 
+      nextTerrain = flattenAiBuildingPad(nextTerrain, finalWorldX, finalWorldZ, isTowerOrMill ? 3.8 : 6.8);
       placedBuildingCenters.push({ x: finalWorldX, z: finalWorldZ });
 
       const pt = levelWorldToBoard(
@@ -2848,8 +3104,12 @@ export function applyWorldTerraformToStore(
         finalWorldZ
       );
       const ent = createEntity('prop', lName, pt.x, pt.y, {
-        notes: `RPG Prop: ${lKind}${notesStr ? ` | ${notesStr}` : ''}`,
-        scale: Math.max(1.0, Math.min(1.3, finalScale)),
+        notes: isTowerOrMill
+          ? `RPG Prop: ${lKind}${notesStr ? ` | ${notesStr}` : ''}`
+          : `RPG Walk-In Building: ${lKind}${notesStr ? ` | ${notesStr}` : ''}`,
+        scale: isTowerOrMill
+          ? Math.max(0.9, Math.min(1.25, finalScale))
+          : Math.max(1.0, Math.min(1.28, finalScale)),
         rotation: finalRotRad,
         styleTint: tintStr,
       });

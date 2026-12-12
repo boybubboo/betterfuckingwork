@@ -1,4 +1,4 @@
-import { buildSpiralPathPoints, stampMountainPeakOntoTerrain, syncTerrainOntoProjectWorldMap } from './worldAndGenres';
+import { buildSpiralPathPoints, findSafeDryPlacement, stampMountainPeakOntoTerrain, syncTerrainOntoProjectWorldMap } from './worldAndGenres';
 import {
   resolveChatBubbleStyle,
   resolveChatDisplaySettings,
@@ -58,6 +58,9 @@ import {
   createDefaultMountainConfig,
   createInitialTerrain,
   ensureUpgradedTerrain,
+  getWalkInBuildingSpec,
+  levelBoardToWorld,
+  levelWorldToBoard,
   normalizeCaveGrotto,
   uid,
 } from '../../utils/terrain';
@@ -252,15 +255,42 @@ export function applyLogicMultiLevelToStore(
       );
     }
 
+    const logicPlacedBuildings: { x: number; z: number }[] = [];
+    const snapBoardToDry = (
+      bx: number,
+      by: number,
+      isBuilding: boolean
+    ): { x: number; y: number } => {
+      const [wx, wz] = levelBoardToWorld({ terrain }, { x: bx, y: by });
+      const safe = findSafeDryPlacement(
+        terrain,
+        wx,
+        wz,
+        isBuilding ? 7.2 : 3.5,
+        isBuilding ? 7.0 : 1.5,
+        isBuilding ? logicPlacedBuildings : undefined,
+        isBuilding ? 15.0 : 0
+      );
+      if (isBuilding && safe.foundDry) {
+        logicPlacedBuildings.push({ x: safe.x, z: safe.z });
+      }
+      return levelWorldToBoard({ terrain }, safe.x, safe.z);
+    };
+
     const rawPlinths = Array.isArray(lv.savePlinths) ? lv.savePlinths : [];
     rawPlinths.slice(0, 4).forEach((spRaw, sIdx) => {
       if (!spRaw || typeof spRaw !== 'object') return;
       const sp = spRaw as Record<string, unknown>;
+      const dryPt = snapBoardToDry(
+        num(sp.x, 0.3 + sIdx * 0.12, 0.1, 0.9),
+        num(sp.y, 0.65 - sIdx * 0.1, 0.1, 0.9),
+        false
+      );
       const plinth = createEntity(
         'prop',
         str(sp.name, `Save Plinth ${sIdx + 1}`),
-        num(sp.x, 0.3 + sIdx * 0.12, 0.1, 0.9),
-        num(sp.y, 0.65 - sIdx * 0.1, 0.1, 0.9),
+        dryPt.x,
+        dryPt.y,
         { propPreset: 'savePlinth' }
       );
       entities.push(plinth);
@@ -275,11 +305,24 @@ export function applyLogicMultiLevelToStore(
         ['npc', 'baddie', 'treasure', 'key', 'door', 'pickup', 'prop', 'scenery'],
         'npc'
       );
+      const entName = str(eObj.name, `Entity ${eIdx + 1}`);
+      const entNotes = str(eObj.notes, '');
+      const isWaterProp = /\b(bridge|dock|pier|boat|ship|raft|watermill|boathouse|lily|splash)\b/i.test(
+        `${entName} ${entNotes}`
+      );
+      const isWalkInOrTower =
+        Boolean(getWalkInBuildingSpec({ kind, name: entName, notes: entNotes })) ||
+        /\b(watchtower|windmill)\b/i.test(`${entName} ${entNotes}`);
+      const rawBx = num(eObj.x, 0.5, 0.08, 0.92);
+      const rawBy = num(eObj.y, 0.5, 0.08, 0.92);
+      const placedPt = isWaterProp
+        ? { x: rawBx, y: rawBy }
+        : snapBoardToDry(rawBx, rawBy, isWalkInOrTower);
       const ent = createEntity(
         kind,
-        str(eObj.name, `Entity ${eIdx + 1}`),
-        num(eObj.x, 0.5, 0.08, 0.92),
-        num(eObj.y, 0.5, 0.08, 0.92)
+        entName,
+        placedPt.x,
+        placedPt.y
       );
       ent.isBoss = Boolean(eObj.isBoss);
       ent.isBuddy = Boolean(eObj.isBuddy);
@@ -287,7 +330,7 @@ export function applyLogicMultiLevelToStore(
       ent.speed = num(eObj.speed, kind === 'baddie' ? 3.8 : 2.5, 0.5, 10);
       ent.damage = Math.round(num(eObj.damage, 1, 0, 6));
       ent.dialogue = str(eObj.dialogue, '');
-      ent.notes = str(eObj.notes, '');
+      ent.notes = entNotes;
       ent.loot = str(eObj.loot, '');
       if (typeof eObj.monsterPreset === 'string' && eObj.monsterPreset) {
         const mPreset = createDefaultMonsterBlueprint(eObj.monsterPreset);

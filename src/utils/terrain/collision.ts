@@ -754,6 +754,87 @@ function buildLevelColliderGrid(level: GameLevel): CachedLevelColliderGrid {
             addObbCollider(cells, fgX, fgZ, yaw, 1.35 * s, 1.15 * s, undefined, minY, baseY + 3.2 * s);
             const [anX, anZ] = toWorld(-0.4 * s, -0.8 * s);
             addCircleCollider(cells, anX, anZ, 0.58 * s);
+          } else if (walkInSpec.buildingType === 'apothecary') {
+            const [ctX, ctZ] = toWorld(-0.8 * s, -2.3 * s);
+            addObbCollider(cells, ctX, ctZ, yaw, 1.9 * s, 0.52 * s, undefined, minY, baseY + 1.4 * s);
+            const [cdX, cdZ] = toWorld(1.8 * s, -1.6 * s);
+            addCircleCollider(cells, cdX, cdZ, 0.65 * s);
+          } else if (walkInSpec.buildingType === 'bakery') {
+            const [ovX, ovZ] = toWorld(-2.4 * s, -3.2 * s);
+            addObbCollider(cells, ovX, ovZ, yaw, 1.25 * s, 1.05 * s, undefined, minY, baseY + 3.0 * s);
+            const [ctX, ctZ] = toWorld(1.6 * s, -1.5 * s);
+            addObbCollider(cells, ctX, ctZ, yaw, 1.8 * s, 0.52 * s, undefined, minY, baseY + 1.4 * s);
+          } else if (walkInSpec.buildingType === 'butcher') {
+            const [ctX, ctZ] = toWorld(-1.2 * s, -2.1 * s);
+            addObbCollider(cells, ctX, ctZ, yaw, 1.9 * s, 0.52 * s, undefined, minY, baseY + 1.4 * s);
+            const [cbX, cbZ] = toWorld(1.8 * s, -1.2 * s);
+            addCircleCollider(cells, cbX, cbZ, 0.55 * s);
+          } else if (walkInSpec.buildingType === 'greengrocer') {
+            const [stX, stZ] = toWorld(0.6 * s, -2.1 * s);
+            addObbCollider(cells, stX, stZ, yaw, 2.1 * s, 0.55 * s, undefined, minY, baseY + 1.4 * s);
+          } else if (walkInSpec.buildingType === 'castle') {
+            // Courtyard / Great Hall dividing wall at lz = 2.2 * s with central arched opening (|lx| <= 2.2 * s)
+            const divLw = (hw - wt - 2.2 * s) * 0.5;
+            const divMid = 2.2 * s + divLw;
+            const [dwlx, dwlz] = toWorld(-divMid, 2.2 * s);
+            addObbCollider(cells, dwlx, dwlz, yaw, divLw, wt, undefined, minY, maxY);
+            const [dwrx, dwrz] = toWorld(divMid, 2.2 * s);
+            addObbCollider(cells, dwrx, dwrz, yaw, divLw, wt, undefined, minY, maxY);
+
+            // Great Hall West Fireplace
+            const [fpX, fpZ] = toWorld(-6.6 * s, -3.5 * s);
+            addObbCollider(cells, fpX, fpZ, yaw, 1.35 * s, 1.85 * s, undefined, minY, maxY);
+
+            // Banquet Table in center
+            const [tblX, tblZ] = toWorld(0, -4.2 * s);
+            addObbCollider(cells, tblX, tblZ, yaw, 1.15 * s, 2.75 * s, undefined, minY, baseY + 1.25 * s);
+
+            // Lord's Throne Dais at south end
+            const [thX, thZ] = toWorld(0, -9.5 * s);
+            addObbCollider(cells, thX, thZ, yaw, 2.45 * s, 0.95 * s, undefined, minY, baseY + 2.2 * s);
+
+            // Courtyard Stone Well
+            const [wellX, wellZ] = toWorld(-3.8 * s, 5.2 * s);
+            addCircleCollider(cells, wellX, wellZ, 1.35 * s, { minY, maxY: baseY + 1.4 * s });
+
+            // Ground Floor Stairwell Safety Parapet (prevents falling into dungeon staircase opening from side)
+            const stairWellMidZ = (1.6 * s - 4.6 * s) * 0.5;
+            const stairWellHalfLen = (1.6 * s - (-4.6 * s)) * 0.5;
+            const [spX, spZ] = toWorld(-5.6 * s, stairWellMidZ);
+            addObbCollider(cells, spX, spZ, yaw, 0.22 * s, stairWellHalfLen, undefined, minY, baseY + 1.15 * s);
+
+            // Subterranean Dungeon Colliders
+            const dFloorY = baseY + (walkInSpec.dungeonFloorOffset ?? -5.8 * s);
+            const dMinY = dFloorY - 0.2;
+            const dMaxY = dFloorY + 3.2 * s;
+
+            // Dungeon Perimeter Walls
+            const [dbx, dbz] = toWorld(0, -10.2 * s);
+            addObbCollider(cells, dbx, dbz, yaw, hw, wt, undefined, dMinY, dMaxY);
+            const [dlx, dlz] = toWorld(-hw, -4.5 * s);
+            addObbCollider(cells, dlx, dlz, yaw, wt, 6.2 * s, undefined, dMinY, dMaxY);
+            const [drx, drz] = toWorld(hw, -4.5 * s);
+            addObbCollider(cells, drx, drz, yaw, wt, 6.2 * s, undefined, dMinY, dMaxY);
+            const [dfx, dfz] = toWorld(0, 1.2 * s);
+            addObbCollider(cells, dfx, dfz, yaw, hw, wt, undefined, dMinY, dMaxY);
+
+            // Dungeon Cell Dividers (east side)
+            const [cd1X, cd1Z] = toWorld(5.8 * s, -3.2 * s);
+            addObbCollider(cells, cd1X, cd1Z, yaw, 2.2 * s, 0.25 * s, undefined, dMinY, dMaxY);
+            const [cd2X, cd2Z] = toWorld(5.8 * s, -6.8 * s);
+            addObbCollider(cells, cd2X, cd2Z, yaw, 2.2 * s, 0.25 * s, undefined, dMinY, dMaxY);
+
+            // Iron Bar Front Wall with openings
+            const [bar1X, bar1Z] = toWorld(3.6 * s, -1.6 * s);
+            addObbCollider(cells, bar1X, bar1Z, yaw, 0.2 * s, 0.9 * s, undefined, dMinY, dMaxY);
+            const [bar2X, bar2Z] = toWorld(3.6 * s, -5.0 * s);
+            addObbCollider(cells, bar2X, bar2Z, yaw, 0.2 * s, 0.9 * s, undefined, dMinY, dMaxY);
+            const [bar3X, bar3Z] = toWorld(3.6 * s, -8.6 * s);
+            addObbCollider(cells, bar3X, bar3Z, yaw, 0.2 * s, 0.9 * s, undefined, dMinY, dMaxY);
+
+            // Dungeon Guard Desk / Torture Table
+            const [gtX, gtZ] = toWorld(-1.8 * s, -4.0 * s);
+            addObbCollider(cells, gtX, gtZ, yaw, 1.15 * s, 0.85 * s, undefined, dMinY, dFloorY + 1.2 * s);
           }
 
           // 8. Second-Story Mezzanine Safety Balustrade Collider

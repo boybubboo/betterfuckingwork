@@ -88,26 +88,26 @@ export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
   };
 
   return (
-    <div className="h-dvh w-full overflow-hidden flex flex-col bg-[#B7D0B2] dark:bg-[#0A160E] text-slate-900 dark:text-[#F4EFE4] transition-colors">
-      <div className="w-full max-w-[1920px] mx-auto flex-1 min-h-0 flex flex-col px-5 sm:px-7 py-3.5 sm:py-4 gap-3.5">
+    <div className="h-dvh w-full overflow-y-auto md:overflow-hidden flex flex-col bg-[#B7D0B2] dark:bg-[#0A160E] text-slate-900 dark:text-[#F4EFE4] transition-colors">
+      <div className="w-full max-w-[1920px] mx-auto flex-1 md:min-h-0 flex flex-col px-3 sm:px-7 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.875rem,env(safe-area-inset-bottom))] gap-3 sm:gap-3.5">
         {/* Top Bar */}
-        <header className={`shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-2xl ${EMBOSSED_PANEL_CLASS}`}>
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#F3C454] border-[3px] border-[#2F503B] text-[#171C18] flex items-center justify-center shadow-[inset_0_2px_0_rgba(255,255,255,0.7),0_3px_0_rgba(10,20,14,0.45)] shrink-0">
+        <header className={`shrink-0 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl ${EMBOSSED_PANEL_CLASS}`}>
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#F3C454] border-[3px] border-[#2F503B] text-[#171C18] flex items-center justify-center shadow-[inset_0_2px_0_rgba(255,255,255,0.7),0_3px_0_rgba(10,20,14,0.45)] shrink-0">
               <DrawnStudioBadgeIcon size={22} />
             </div>
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight whitespace-nowrap shrink-0">
+            <h1 className="text-lg sm:text-2xl font-black tracking-tight whitespace-nowrap shrink-0">
               Maker
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
             <ThemeToggle theme={store.theme} onChange={store.setTheme} />
 
             <button
               type="button"
               onClick={() => store.setShowingPresets(true)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
             >
               <Save size={14} className="text-[#2BB673]" />
               <span>Presets ({store.savedPresets.length})</span>
@@ -116,7 +116,7 @@ export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
             <button
               type="button"
               onClick={() => store.setShowingAssetVault(true)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
             >
               <Box size={14} className="text-[#F3C454]" />
               <span>3D Assets ({store.customAssets.length})</span>
@@ -133,7 +133,7 @@ export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
               type="button"
               onClick={() => setOpenModalVisible(true)}
               title="Open a saved world or load a .maker / .zip / .json file"
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
+              className={`inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
             >
               <FolderOpen size={15} strokeWidth={2.5} />
               <span>
@@ -156,14 +156,14 @@ export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
           </div>
         )}
 
-        {/* Visual-First 2x2 World & Game Launcher */}
-        <section className="flex-1 min-h-0 flex flex-col gap-3">
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg sm:text-xl font-black tracking-tight text-balance">
+        {/* Visual-First World & Game Launcher (1-col scroll on iPhone, 2x2 grid on tablet/desktop) */}
+        <section className="flex-1 md:min-h-0 flex flex-col gap-3">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+            <h2 className="text-base sm:text-xl font-black tracking-tight text-balance">
               Pick a world to play &amp; build
             </h2>
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43]">
+            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-[#D1E2CE] dark:bg-[#0F1C14] border-2 border-[#365B43] overflow-x-auto max-w-full">
               {(
                 [
                   { id: 'all', label: 'All' },
@@ -178,7 +178,7 @@ export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
                     key={tab.id}
                     type="button"
                     onClick={() => setTemplateFilter(tab.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
                       active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARKER
                     }`}
                   >
@@ -189,27 +189,27 @@ export const ProjectBrowser: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 grid grid-cols-2 grid-rows-2 gap-4">
+          <div className="flex-1 md:min-h-0 grid grid-cols-1 md:grid-cols-2 md:grid-rows-2 gap-3 sm:gap-4">
             {filteredTemplates.map((tpl) => (
               <button
                 key={tpl.id}
                 type="button"
                 onClick={() => store.createProject(tpl.name, tpl)}
                 aria-label={`${tpl.name}: ${tpl.blurb}`}
-                className="group relative w-full h-full min-h-0 rounded-2xl overflow-hidden flex flex-row items-stretch text-left border-[3px] border-[#386047] bg-[#0D1810] shadow-[inset_0_2px_0_rgba(255,255,255,0.14),0_5px_0_rgba(8,17,11,0.58)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#F3C454] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#F3C454]/70"
+                className="group relative w-full min-h-[136px] md:min-h-0 md:h-full rounded-2xl overflow-hidden flex flex-row items-stretch text-left border-[3px] border-[#386047] bg-[#0D1810] shadow-[inset_0_2px_0_rgba(255,255,255,0.14),0_5px_0_rgba(8,17,11,0.58)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#F3C454] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#F3C454]/70"
               >
                 {/* Full-height Square Framed Artwork */}
-                <div className="relative h-full aspect-square max-w-[54%] shrink-0 overflow-hidden bg-[#0D1810]">
+                <div className="relative w-[38%] sm:w-auto sm:h-full sm:aspect-square max-w-[54%] shrink-0 overflow-hidden bg-[#0D1810]">
                   <TemplateScenePreview template={tpl} />
                 </div>
 
                 {/* Title & Description Panel */}
-                <div className="flex-1 min-w-0 px-5 lg:px-7 py-4 lg:py-6 flex flex-col justify-between bg-[#14251B] border-l-[3px] border-[#2E523B]">
+                <div className="flex-1 min-w-0 px-3.5 sm:px-5 lg:px-7 py-3 sm:py-4 lg:py-6 flex flex-col justify-between bg-[#14251B] border-l-[3px] border-[#2E523B]">
                   <div className="min-h-0 overflow-hidden">
-                    <h3 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-[#FBE69A] group-hover:text-[#FFF5C8] transition-colors leading-tight">
+                    <h3 className="text-lg sm:text-2xl lg:text-3xl font-black tracking-tight text-[#FBE69A] group-hover:text-[#FFF5C8] transition-colors leading-tight">
                       {tpl.name}
                     </h3>
-                    <p className="mt-2 text-xs sm:text-sm lg:text-[15px] leading-relaxed font-medium text-[#C8DCD0] line-clamp-4">
+                    <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm lg:text-[15px] leading-relaxed font-medium text-[#C8DCD0] line-clamp-3 sm:line-clamp-4">
                       {tpl.blurb}
                     </p>
                   </div>

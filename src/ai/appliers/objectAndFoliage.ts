@@ -314,7 +314,7 @@ export function sanitizeObjectMakerResult(
       name: str(p.name, prevPart?.name ?? `Part_${idx + 1}`),
       position:
         p.position !== undefined
-          ? vec3(p.position, base.position, -4, 4)
+          ? vec3(p.position, base.position, category === 'building' ? -5.5 : -4, category === 'building' ? 5.5 : 4)
           : base.position,
       rotation:
         p.rotation !== undefined
@@ -322,7 +322,7 @@ export function sanitizeObjectMakerResult(
           : base.rotation,
       dimensions:
         p.dimensions !== undefined
-          ? vec3(p.dimensions, base.dimensions, 0.01, 4)
+          ? vec3(p.dimensions, base.dimensions, 0.01, category === 'building' ? 5.5 : 4)
           : base.dimensions,
       modifiers,
       ...(splineConfig ? { splineConfig } : {}),
@@ -373,7 +373,7 @@ export function sanitizeObjectMakerResult(
 
   if (isModify && existing && raw.replaceAll !== true) {
     parts = existing.doc.parts.map((pt) => ({ ...pt }));
-    rawParts.slice(0, 18).forEach((entry, idx) => {
+    rawParts.slice(0, 28).forEach((entry, idx) => {
       if (!entry || typeof entry !== 'object') return;
       const p = entry as Record<string, unknown>;
       const targetName = typeof p.name === 'string' ? p.name.trim().toLowerCase() : '';
@@ -390,7 +390,7 @@ export function sanitizeObjectMakerResult(
       }
     });
   } else {
-    rawParts.slice(0, 18).forEach((entry, idx) => {
+    rawParts.slice(0, 28).forEach((entry, idx) => {
       if (!entry || typeof entry !== 'object') return;
       const p = entry as Record<string, unknown>;
       const added = buildSanitizedPart(p, idx);

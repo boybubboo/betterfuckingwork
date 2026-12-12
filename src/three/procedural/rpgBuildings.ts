@@ -26,6 +26,19 @@ import {
   SdfFieldEvaluator,
   type SdfPrimitive,
 } from '../world/sdfMarchingCubes';
+import { isIOSDevice } from '../rendering/webglUtils';
+import {
+  getStorybookRoofPalette,
+  getStorybookTextures,
+} from '../architecture/storybookTextures';
+import {
+  attachStorybookPerimeterLife,
+  buildStorybookWatchtowerMesh,
+  buildStylizedChimneySmokePuffs,
+  type StorybookClothSwayHandle,
+  type StorybookSmokePuffHandle,
+} from '../architecture/storybookBuildingDetails';
+import { buildStorybookCastleMesh } from './storybookCastle';
 
 export function buildRpgRewardCardsShrineMesh(entity: LevelEntity): THREE.Group {
   const root = new THREE.Group();
@@ -141,6 +154,7 @@ export interface HandHewnTimberOptions {
   bowAmount?: number;
   taper?: number;
   chiselFacets?: number;
+  bevelScale?: number;
   seed?: number;
   curveAxis?: 'x' | 'y' | 'z';
   subdivisions?: { w?: number; h?: number; d?: number };
@@ -209,18 +223,28 @@ export function createHandHewnTimberGeometry(
       pz += Math.sin(px * 8 + py * 8 + seed) * (facets * 0.3);
     }
 
-    // Soft chamfer on sharp 90-degree box corners
-    const cx = Math.abs(px) / (width * 0.5);
-    const cz = Math.abs(pz) / (depth * 0.5);
-    if (cx > 0.84 && cz > 0.84) {
-      px *= 0.93;
-      pz *= 0.93;
+    // Friendly chamfer on sharp 90-degree edges so beams read chunky and storybook-warm
+    const bevelKeep = 1 - Math.min(0.28, Math.max(0.04, options.bevelScale ?? 0.15));
+    const cx = Math.abs(px) / Math.max(0.001, width * 0.5);
+    const cy = Math.abs(py) / Math.max(0.001, height * 0.5);
+    const cz = Math.abs(pz) / Math.max(0.001, depth * 0.5);
+    if (cx > 0.8 && cz > 0.8) {
+      px *= bevelKeep;
+      pz *= bevelKeep;
+    }
+    if (cx > 0.8 && cy > 0.8) {
+      px *= bevelKeep;
+      py *= bevelKeep;
+    }
+    if (cy > 0.8 && cz > 0.8) {
+      py *= bevelKeep;
+      pz *= bevelKeep;
     }
 
     pos.setXYZ(i, px, py, pz);
   }
 
-  // Vertex colors storing crevice / joint AO: subtle darkening at beam ends/joints
+  // Vertex colors storing gentle crevice / joint AO (kept bright so caramel wood stays warm!)
   const timberColors: number[] = [];
   for (let i = 0; i < count; i++) {
     let t = 0.5;
@@ -229,8 +253,8 @@ export function createHandHewnTimberGeometry(
     else t = pos.getZ(i) / depth + 0.5;
     t = Math.max(0, Math.min(1, t));
 
-    const jointAo = 0.82 + Math.sin(t * Math.PI) * 0.18;
-    timberColors.push(jointAo, jointAo * 0.98, jointAo * 0.92);
+    const jointAo = 0.89 + Math.sin(t * Math.PI) * 0.11;
+    timberColors.push(jointAo, jointAo * 0.99, jointAo * 0.96);
   }
   geo.setAttribute('color', new THREE.Float32BufferAttribute(timberColors, 3));
 
@@ -283,6 +307,7 @@ export function createWeatheredPlasterWallGeometry(
   depth: number,
   options: {
     wobble?: number;
+    flareUpper?: boolean;
     seed?: number;
     widthSegs?: number;
     heightSegs?: number;
@@ -319,6 +344,15 @@ export function createWeatheredPlasterWallGeometry(
     const settle = Math.sin((py / height + 0.5) * Math.PI) * (wobble * 0.55) * edgeMask;
     if (pz > 0) pz += settle;
     else pz -= settle;
+
+    if (options.flareUpper) {
+      const normY = py / height + 0.5;
+      if (normY > 0.48) {
+        const flare = 1 + (normY - 0.48) * 0.085;
+        px *= flare;
+        pz *= flare;
+      }
+    }
 
     pos.setXYZ(i, px, py, pz);
   }
@@ -360,6 +394,7 @@ export function createStorybookSweptRoofGroup(options: {
   darkStoneMat: THREE.Material;
   windowGlassMat: THREE.Material;
   buildingType: string;
+  entitySeed?: number;
   tagArchPart: (
     m: THREE.Object3D,
     archPartId: string,
@@ -384,48 +419,51 @@ export function createStorybookSweptRoofGroup(options: {
     buildingType,
     tagArchPart,
   } = options;
+  const entitySeed = options.entitySeed ?? 17;
+  const isIOS = isIOSDevice();
+  const roofPalette = getStorybookRoofPalette(buildingType, entitySeed);
 
-  const eaveOverhang = 0.72;
-  const gableOverhang = 0.58;
+  // Dramatic flared "skirt" eaves bowing wide out at the base like Ghibli / Silke Van Der Smissen rooftops
+  const eaveOverhang = 1.18;
+  const gableOverhang = 0.72;
   const roofW = halfW + eaveOverhang;
   const roofD = halfD + gableOverhang;
   const roofBaseY = floorY + wallH;
 
-  // 1. Dual Swept Roof Slopes (Left and Right) with concave bell sweep, outward flared eaves, and catenary sagging ridge
-  const segU = 14;
-  const segV = 16;
-  const roofThick = 0.16;
+  // Shared concave bell/skirt curve evaluator: steep upper pitch bowing wide & kicking up at the bottom skirt!
+  const evalSkirtY = (u: number, normZ: number): number => {
+    const ridgeSag = (1 - normZ * normZ) * 0.26;
+    const sweep = 1 - Math.pow(Math.max(0, Math.min(1, u)), 0.58);
+    let y = (peakH - ridgeSag) * sweep;
+    if (u > 0.62) {
+      const flareT = (u - 0.62) / 0.38;
+      y += Math.pow(flareT, 1.85) * 0.36;
+    }
+    return y;
+  };
+
+  // 1. Dual Swept Concave Skirt Roof Slopes (Left and Right)
+  const segU = isIOS ? 12 : 16;
+  const segV = isIOS ? 12 : 16;
+  const roofThick = 0.22;
 
   for (const isLeft of [true, false]) {
     const vertices: number[] = [];
     const indices: number[] = [];
     const uvs: number[] = [];
 
-    // Grid of (segU + 1) x (segV + 1) for top face, and duplicate for bottom face
     for (let layer = 0; layer < 2; layer++) {
       const yOffset = layer === 0 ? 0 : -roofThick;
       for (let iv = 0; iv <= segV; iv++) {
         const v = iv / segV;
         const z = -roofD + v * (roofD * 2);
         const normZ = z / roofD;
-        const ridgeSag = (1 - normZ * normZ) * 0.22;
 
         for (let iu = 0; iu <= segU; iu++) {
           const u = iu / segU;
           const x = isLeft ? -u * roofW : u * roofW;
-
-          // Concave storybook power curve: steeper at peak, flattening out towards eave
-          const sweep = 1 - Math.pow(u, 0.74);
-          let y = (peakH - ridgeSag) * sweep;
-
-          // Outward flared eave kick at the bottom 25% of the slope
-          if (u > 0.72) {
-            const flareT = (u - 0.72) / 0.28;
-            y += Math.pow(flareT, 2.2) * 0.18;
-          }
-
-          // Subtle organic tile relief
-          y += Math.sin(u * 24 + v * 4) * 0.016 + Math.cos(v * 14) * 0.012;
+          let y = evalSkirtY(u, normZ);
+          y += Math.sin(u * 22 + v * 5) * 0.014 + Math.cos(v * 12) * 0.01;
 
           vertices.push(x, roofBaseY + y + yOffset, z);
           uvs.push(u, v);
@@ -436,7 +474,6 @@ export function createStorybookSweptRoofGroup(options: {
     const rowCount = segU + 1;
     const layerOffset = (segU + 1) * (segV + 1);
 
-    // Top face triangles
     for (let iv = 0; iv < segV; iv++) {
       for (let iu = 0; iu < segU; iu++) {
         const a = iv * rowCount + iu;
@@ -444,16 +481,13 @@ export function createStorybookSweptRoofGroup(options: {
         const c = (iv + 1) * rowCount + iu;
         const d = c + 1;
         if (isLeft) {
-          indices.push(a, c, b);
-          indices.push(b, c, d);
+          indices.push(a, c, b, b, c, d);
         } else {
-          indices.push(a, b, c);
-          indices.push(b, d, c);
+          indices.push(a, b, c, b, d, c);
         }
       }
     }
 
-    // Bottom face triangles (inverted winding)
     for (let iv = 0; iv < segV; iv++) {
       for (let iu = 0; iu < segU; iu++) {
         const a = layerOffset + iv * rowCount + iu;
@@ -461,42 +495,34 @@ export function createStorybookSweptRoofGroup(options: {
         const c = layerOffset + (iv + 1) * rowCount + iu;
         const d = c + 1;
         if (isLeft) {
-          indices.push(a, b, c);
-          indices.push(b, d, c);
+          indices.push(a, b, c, b, d, c);
         } else {
-          indices.push(a, c, b);
-          indices.push(b, c, d);
+          indices.push(a, c, b, b, c, d);
         }
       }
     }
 
-    // Outer Eave edge skirt (at iu = segU)
     for (let iv = 0; iv < segV; iv++) {
       const topA = iv * rowCount + segU;
       const topB = (iv + 1) * rowCount + segU;
       const botA = layerOffset + topA;
       const botB = layerOffset + topB;
       if (isLeft) {
-        indices.push(topA, topB, botA);
-        indices.push(topB, botB, botA);
+        indices.push(topA, topB, botA, topB, botB, botA);
       } else {
-        indices.push(topA, botA, topB);
-        indices.push(topB, botA, botB);
+        indices.push(topA, botA, topB, topB, botA, botB);
       }
     }
 
-    // Ridge edge skirt (at iu = 0)
     for (let iv = 0; iv < segV; iv++) {
       const topA = iv * rowCount;
       const topB = (iv + 1) * rowCount;
       const botA = layerOffset + topA;
       const botB = layerOffset + topB;
       if (isLeft) {
-        indices.push(topA, botA, topB);
-        indices.push(topB, botA, botB);
+        indices.push(topA, botA, topB, topB, botA, botB);
       } else {
-        indices.push(topA, topB, botA);
-        indices.push(topB, botA, botB);
+        indices.push(topA, topB, botA, topB, botA, botB);
       }
     }
 
@@ -513,33 +539,20 @@ export function createStorybookSweptRoofGroup(options: {
     roofGroup.add(slopeMesh);
   }
 
-  // 1b. Individualized Thick Rounded Shingles (InstancedMesh) with pitch/yaw jitter and setColorAt palette
-  const shingleW = 0.44;
-  const shingleGeo = new THREE.CylinderGeometry(shingleW * 0.48, shingleW * 0.52, 0.05, 8, 1);
-  shingleGeo.scale(1.0, 1.0, 1.38);
-  shingleGeo.rotateX(Math.PI / 2);
-
-  const shingleRows = 7;
-  const shinglesPerRow = Math.max(4, Math.floor((roofD * 2 - 0.4) / 0.42));
+  // 1b. Chunky Staggered 3D Clay Roof Tiles (InstancedMesh) following the flared skirt curvature!
+  const shingleGeo = new THREE.BoxGeometry(0.56, 0.09, 0.46);
+  const shingleRows = isIOS ? 6 : 9;
+  const shinglesPerRow = Math.max(5, Math.floor((roofD * 2 - 0.36) / 0.48));
   const totalShingles = 2 * shingleRows * shinglesPerRow;
 
   const shingleMat = new THREE.MeshStandardMaterial({
-    color: '#8A3B2B',
-    roughness: 0.86,
+    color: '#FFFFFF',
+    roughness: 0.78,
     metalness: 0.04,
   });
 
-  const shinglePalette = [
-    new THREE.Color('#6E2D3B'), // deep burgundy plum
-    new THREE.Color('#883A2C'), // rich terracotta
-    new THREE.Color('#A24B35'), // burnt clay orange
-    new THREE.Color('#553942'), // weathered plum-slate
-    new THREE.Color('#96522E'), // warm ochre tile
-    new THREE.Color('#783327'), // dark fired umber
-  ];
-
   const instancedShingles = new THREE.InstancedMesh(shingleGeo, shingleMat, totalShingles);
-  instancedShingles.castShadow = true;
+  instancedShingles.castShadow = !isIOS;
   instancedShingles.receiveShadow = true;
 
   const _shingleMat4 = new THREE.Matrix4();
@@ -547,51 +560,55 @@ export function createStorybookSweptRoofGroup(options: {
   const _shingleRot = new THREE.Euler();
   const _shingleQuat = new THREE.Quaternion();
   const _shingleScale = new THREE.Vector3();
+  const _tileColor = new THREE.Color();
 
   let sInstanceIdx = 0;
   for (const isLeft of [true, false]) {
     for (let r = 0; r < shingleRows; r++) {
-      const u = 0.12 + (r / (shingleRows - 1)) * 0.82;
-      const sweep = 1 - Math.pow(u, 0.74);
+      const u = 0.09 + (r / Math.max(1, shingleRows - 1)) * 0.87;
+      const eaveMossMix = r >= shingleRows - 2 ? (r === shingleRows - 1 ? 0.56 : 0.24) : 0;
 
       for (let c = 0; c < shinglesPerRow; c++) {
-        const stagger = r % 2 === 0 ? 0 : 0.5;
-        const v = (c + stagger) / shinglesPerRow;
-        const z = -roofD + 0.32 + v * (roofD * 2 - 0.64);
+        const stagger = r % 2 === 0 ? 0 : 0.48;
+        const v = Math.min(0.99, (c + stagger) / shinglesPerRow);
+        const z = -roofD + 0.34 + v * (roofD * 2 - 0.68);
         const normZ = z / roofD;
-        const ridgeSag = (1 - normZ * normZ) * 0.22;
 
-        let y = roofBaseY + (peakH - ridgeSag) * sweep;
-        if (u > 0.72) {
-          const flareT = (u - 0.72) / 0.28;
-          y += Math.pow(flareT, 2.2) * 0.18;
-        }
-
+        const y0 = evalSkirtY(u, normZ);
+        const yPrev = evalSkirtY(Math.max(0.01, u - 0.025), normZ);
+        const yNext = evalSkirtY(Math.min(1.0, u + 0.025), normZ);
+        const dYdX = (yNext - yPrev) / (0.05 * roofW);
+        const slopeAngle = Math.atan(dYdX);
         const x = isLeft ? -u * roofW : u * roofW;
 
-        const dYdU = -0.74 * Math.pow(Math.max(0.01, u), -0.26) * (peakH / roofW);
-        const slopeAngle = Math.atan(dYdU);
+        const seedJitter = (sInstanceIdx + entitySeed * 19) * 13.7;
+        const pitchJitter = Math.sin(seedJitter) * 0.045;
+        const yawJitter = Math.cos(seedJitter * 0.7) * 0.035;
+        const rollJitter = Math.sin(seedJitter * 1.3) * 0.055;
+        const scX = 0.92 + Math.sin(seedJitter * 1.7) * 0.12;
+        const scY = 0.9 + Math.cos(seedJitter * 2.1) * 0.16;
+        const scZ = 0.92 + Math.sin(seedJitter * 1.1) * 0.12;
 
-        const seedJitter = sInstanceIdx * 13.7;
-        const pitchJitter = Math.sin(seedJitter) * 0.055;
-        const yawJitter = Math.cos(seedJitter * 0.7) * 0.045;
-        const rollJitter = Math.sin(seedJitter * 1.3) * 0.03;
-        const scJitter = 0.94 + Math.sin(seedJitter * 1.9) * 0.09;
-
-        _shinglePos.set(x, y + 0.045, z);
+        _shinglePos.set(x, roofBaseY + y0 + 0.055, z);
         _shingleRot.set(
           pitchJitter,
           yawJitter,
           (isLeft ? -slopeAngle : slopeAngle) + rollJitter
         );
         _shingleQuat.setFromEuler(_shingleRot);
-        _shingleScale.set(scJitter, scJitter, scJitter);
+        _shingleScale.set(scX, scY, scZ);
 
         _shingleMat4.compose(_shinglePos, _shingleQuat, _shingleScale);
         instancedShingles.setMatrixAt(sInstanceIdx, _shingleMat4);
 
-        const col = shinglePalette[(sInstanceIdx * 3 + r * 2) % shinglePalette.length];
-        instancedShingles.setColorAt(sInstanceIdx, col);
+        const baseCol =
+          roofPalette.tileColors[(sInstanceIdx * 3 + r * 2 + entitySeed) % roofPalette.tileColors.length];
+        _tileColor.copy(baseCol);
+        if (eaveMossMix > 0) {
+          const mossRand = 0.55 + 0.45 * Math.sin(seedJitter * 2.3);
+          _tileColor.lerp(roofPalette.eaveMossTile, eaveMossMix * mossRand);
+        }
+        instancedShingles.setColorAt(sInstanceIdx, _tileColor);
 
         sInstanceIdx++;
       }
@@ -605,184 +622,237 @@ export function createStorybookSweptRoofGroup(options: {
   tagArchPart(instancedShingles, 'roofShingles', 'Storybook Roof Shingles', 'roof', true);
   roofGroup.add(instancedShingles);
 
-  // 2. Heavy Timber Ridge Beam along the top spine
-  const ridgeBeamGeo = createHandHewnTimberGeometry(0.24, 0.28, roofD * 2 + 0.15, {
-    bowAmount: -0.06,
+  // Soft mossy foliage cushions tucked along the lower flared eave skirt
+  const eaveMossMat = new THREE.MeshStandardMaterial({ color: '#5F8F3D', roughness: 0.88 });
+  const mossCushionGeo = new THREE.DodecahedronGeometry(0.32, 1);
+  for (const side of [-1, 1]) {
+    for (let m = 0; m < 3; m++) {
+      const mz = -roofD * 0.6 + m * (roofD * 0.6);
+      const uMoss = 0.78 + (m % 2) * 0.12;
+      const cushion = new THREE.Mesh(mossCushionGeo, eaveMossMat);
+      cushion.position.set(
+        side * uMoss * roofW,
+        roofBaseY + evalSkirtY(uMoss, mz / roofD) + 0.1,
+        mz
+      );
+      cushion.scale.set(1.35, 0.42, 1.55);
+      cushion.userData.skipArchPick = true;
+      roofGroup.add(cushion);
+    }
+  }
+
+  // 2. Heavy Chunky Beveled Timber Ridge Beam along the top spine
+  const ridgeBeamGeo = createHandHewnTimberGeometry(0.32, 0.34, roofD * 2 + 0.52, {
+    bowAmount: -0.07,
+    bevelScale: 0.17,
     curveAxis: 'z',
-    seed: 44,
+    seed: 44 + entitySeed,
   });
   const ridgeBeam = new THREE.Mesh(ridgeBeamGeo, timberMat);
-  ridgeBeam.position.set(0, roofBaseY + peakH - 0.04, 0);
+  ridgeBeam.position.set(0, roofBaseY + peakH - 0.02, 0);
   ridgeBeam.castShadow = true;
   tagArchPart(ridgeBeam, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
   roofGroup.add(ridgeBeam);
 
-  // 3. Front and Rear Gables with Half-Timber Pediments & Plaster Infill
+  // 3. Front and Rear Gables with Swept Half-Timber Pediments & Curved Flared Skirt Bargeboards!
+  const buildCurvedBargeboardGeo = (side: -1 | 1): THREE.BufferGeometry => {
+    const shape = new THREE.Shape();
+    const steps = 14;
+    const thick = 0.28;
+    // Upper edge from proud upturned gable prow at ridge down to flared upturned skirt tip!
+    shape.moveTo(-side * 0.14, peakH + 0.56);
+    for (let s = 0; s <= steps; s++) {
+      const u = s / steps;
+      const x = side * u * (roofW + 0.14);
+      const y = evalSkirtY(u, 1.0) + 0.18;
+      shape.lineTo(x, y);
+    }
+    // Lower edge returning back toward apex
+    for (let s = steps; s >= 0; s--) {
+      const u = s / steps;
+      const x = side * u * (roofW + 0.08);
+      const y = evalSkirtY(u, 1.0) - thick;
+      shape.lineTo(x, y);
+    }
+    shape.lineTo(-side * 0.14, peakH + 0.12);
+    shape.closePath();
+
+    const g = new THREE.ExtrudeGeometry(shape, {
+      steps: 1,
+      depth: 0.24,
+      bevelEnabled: true,
+      bevelThickness: 0.04,
+      bevelSize: 0.035,
+      bevelSegments: 2,
+    });
+    g.translate(0, 0, -0.12);
+    g.computeVertexNormals();
+    return g;
+  };
+  const leftBargeGeo = buildCurvedBargeboardGeo(-1);
+  const rightBargeGeo = buildCurvedBargeboardGeo(1);
+
   for (const zGable of [-halfD - 0.05, halfD + 0.05]) {
     const isFront = zGable > 0;
-    // Swept triangular gable plaster infill
     const gableShape = new THREE.Shape();
     gableShape.moveTo(-halfW, 0);
-    const gableSteps = 10;
+    const gableSteps = 12;
     for (let s = gableSteps; s >= 0; s--) {
-      const u = s / gableSteps;
-      const x = -u * halfW;
-      const y = peakH * (1 - Math.pow(u, 0.74));
-      gableShape.lineTo(x, y);
+      const uWall = s / gableSteps;
+      const uRoof = (uWall * halfW) / roofW;
+      gableShape.lineTo(-uWall * halfW, evalSkirtY(uRoof, 0.92));
     }
     for (let s = 1; s <= gableSteps; s++) {
-      const u = s / gableSteps;
-      const x = u * halfW;
-      const y = peakH * (1 - Math.pow(u, 0.74));
-      gableShape.lineTo(x, y);
+      const uWall = s / gableSteps;
+      const uRoof = (uWall * halfW) / roofW;
+      gableShape.lineTo(uWall * halfW, evalSkirtY(uRoof, 0.92));
     }
     gableShape.lineTo(halfW, 0);
     gableShape.closePath();
 
     const gableGeo = new THREE.ExtrudeGeometry(gableShape, {
       steps: 1,
-      depth: 0.14,
+      depth: 0.18,
       bevelEnabled: false,
     });
-    gableGeo.translate(0, 0, -0.07);
+    gableGeo.translate(0, 0, -0.09);
     const gableMesh = new THREE.Mesh(gableGeo, wallMat);
     gableMesh.position.set(0, roofBaseY, zGable);
     gableMesh.castShadow = true;
     tagArchPart(gableMesh, isFront ? 'frontGable' : 'rearGable', 'Gable Wall', 'wall', true);
     roofGroup.add(gableMesh);
 
-    // Half-timber king post up the center of the gable
-    const kingPostGeo = createHandHewnTimberGeometry(0.18, peakH + 0.05, 0.16, { curveAxis: 'y', seed: 33 });
-    const kingPost = new THREE.Mesh(kingPostGeo, timberMat);
-    kingPost.position.set(0, roofBaseY + peakH * 0.5, zGable + (isFront ? 0.08 : -0.08));
+    const trimZ = zGable + (isFront ? 0.11 : -0.11);
+    // Chunky beveled king post & collar tie beam across the gable
+    const kingPost = new THREE.Mesh(
+      createHandHewnTimberGeometry(0.24, peakH + 0.06, 0.2, { curveAxis: 'y', bevelScale: 0.16, seed: 33 }),
+      timberMat
+    );
+    kingPost.position.set(0, roofBaseY + peakH * 0.5, trimZ);
     kingPost.castShadow = true;
     tagArchPart(kingPost, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
     roofGroup.add(kingPost);
 
-    // Diagonal curved strut braces on the gable face
-    const strutLen = Math.hypot(halfW * 0.55, peakH * 0.45);
-    const strutAng = Math.atan2(peakH * 0.45, halfW * 0.55);
+    const collarTie = new THREE.Mesh(
+      createHandHewnTimberGeometry(halfW * 1.18, 0.2, 0.2, { curveAxis: 'x', bevelScale: 0.16, seed: 39 }),
+      timberMat
+    );
+    collarTie.position.set(0, roofBaseY + peakH * 0.36, trimZ);
+    tagArchPart(collarTie, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+    roofGroup.add(collarTie);
+
+    // Friendly angled V-struts framing the plaster gable
+    const strutLen = Math.hypot(halfW * 0.44, peakH * 0.42);
+    const strutAng = Math.atan2(peakH * 0.42, halfW * 0.44);
     for (const side of [-1, 1]) {
-      const strutGeo = createHandHewnTimberGeometry(strutLen, 0.12, 0.14, { curveAxis: 'x', seed: 55 + side });
-      const strut = new THREE.Mesh(strutGeo, timberMat);
-      strut.position.set(side * halfW * 0.38, roofBaseY + peakH * 0.32, zGable + (isFront ? 0.08 : -0.08));
-      strut.rotation.z = -side * strutAng;
+      const strut = new THREE.Mesh(
+        createHandHewnTimberGeometry(strutLen, 0.18, 0.18, { curveAxis: 'x', bevelScale: 0.16, seed: 55 + side }),
+        timberMat
+      );
+      strut.position.set(side * halfW * 0.34, roofBaseY + peakH * 0.24, trimZ);
+      strut.rotation.z = side * strutAng;
       tagArchPart(strut, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       roofGroup.add(strut);
     }
 
-    // Carved Ornamental Bargeboards (Verge Boards) along the gable roof edges
-    for (const side of [-1, 1]) {
-      const bboardLen = Math.hypot(roofW, peakH) + 0.35;
-      const bboardGeo = createHandHewnTimberGeometry(bboardLen, 0.22, 0.12, {
-        bowAmount: 0.06,
-        curveAxis: 'x',
-        seed: 77 + side,
-      });
-      const bboard = new THREE.Mesh(bboardGeo, timberMat);
-      const bbAng = Math.atan2(peakH, roofW);
-      bboard.position.set(
-        side * roofW * 0.5,
-        roofBaseY + peakH * 0.48,
-        zGable + (isFront ? gableOverhang : -gableOverhang)
-      );
-      bboard.rotation.z = -side * bbAng;
+    // Thick Curved Flared Skirt Bargeboards with Upturned Gable Prows!
+    const bargeZ = zGable + (isFront ? gableOverhang : -gableOverhang);
+    for (const bg of [leftBargeGeo, rightBargeGeo]) {
+      const bboard = new THREE.Mesh(bg, timberMat);
+      bboard.position.set(0, roofBaseY, bargeZ);
       bboard.castShadow = true;
       tagArchPart(bboard, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       roofGroup.add(bboard);
     }
 
-    // Storybook Carved Apex Finial / Roof Spire extending proudly into the sky
-    const finialGroup = new THREE.Group();
-    finialGroup.position.set(0, roofBaseY + peakH + 0.05, zGable + (isFront ? gableOverhang : -gableOverhang));
-    const finialPost = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.085, 0.85, 8), timberMat);
-    finialPost.position.y = 0.42;
-    const finialSphere = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), timberMat);
-    finialSphere.position.y = 0.85;
-    const finialTip = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.28, 8), timberMat);
-    finialTip.position.y = 1.02;
-    finialGroup.add(finialPost, finialSphere, finialTip);
-    roofGroup.add(finialGroup);
+    // Under-gable projecting timber purlin beams supporting the deep gable overhang
+    for (const side of [-1, 1]) {
+      for (const uPurlin of [0.38, 0.72]) {
+        const purlin = new THREE.Mesh(
+          createHandHewnTimberGeometry(0.22, 0.22, gableOverhang + 0.38, { curveAxis: 'z', bevelScale: 0.16, seed: 71 }),
+          timberMat
+        );
+        purlin.position.set(
+          side * uPurlin * roofW,
+          roofBaseY + evalSkirtY(uPurlin, 0.96) - 0.22,
+          zGable + (isFront ? gableOverhang * 0.5 : -gableOverhang * 0.5)
+        );
+        tagArchPart(purlin, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+        roofGroup.add(purlin);
+      }
+    }
   }
 
-  // 4. Projecting Timber Rafter Tails & Eave Corbels along the side walls
-  const rafterCount = Math.max(4, Math.floor((roofD * 2) / 1.1));
+  // 4. Chunky Exposed Beveled Wooden Rafters & Curved Knee-Braces underneath the Wide Flared Skirt Eaves!
+  const rafterCount = Math.max(5, Math.floor((roofD * 2) / 0.95));
   for (let r = 0; r <= rafterCount; r++) {
-    const rz = -roofD + 0.35 + r * ((roofD * 2 - 0.7) / Math.max(1, rafterCount));
+    const rz = -roofD + 0.32 + r * ((roofD * 2 - 0.64) / Math.max(1, rafterCount));
     for (const side of [-1, 1]) {
-      const rafterTail = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.11, 0.12), timberMat);
-      rafterTail.position.set(side * (halfW + eaveOverhang * 0.45), roofBaseY - 0.06, rz);
-      rafterTail.castShadow = true;
+      const rafterTail = new THREE.Mesh(
+        createHandHewnTimberGeometry(eaveOverhang * 0.96, 0.17, 0.16, {
+          curveAxis: 'x',
+          bevelScale: 0.16,
+          seed: 80 + r,
+        }),
+        timberMat
+      );
+      rafterTail.position.set(side * (halfW + eaveOverhang * 0.46), roofBaseY - 0.04, rz);
+      rafterTail.rotation.z = side * 0.12;
+      rafterTail.castShadow = !isIOS;
       tagArchPart(rafterTail, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       roofGroup.add(rafterTail);
     }
   }
 
-  // Under-Eave Curved Timber Corbels / Knee Brackets
-  const corbelCount = Math.max(2, Math.floor(halfD / 1.6));
+  const corbelCount = Math.max(3, Math.floor(halfD / 1.45));
+  const eaveCorbelGeo = createCurvedCorbelGeometry(0.76, 0.88, 0.2);
   for (let c = 0; c <= corbelCount; c++) {
-    const cz = -halfD + 0.8 + c * ((halfD * 2 - 1.6) / Math.max(1, corbelCount));
+    const cz = -halfD + 0.65 + c * ((halfD * 2 - 1.3) / Math.max(1, corbelCount));
     for (const side of [-1, 1]) {
-      const corbelGeo = createCurvedCorbelGeometry(0.44, 0.58, 0.14);
-      const corbelMesh = new THREE.Mesh(corbelGeo, timberMat);
-      corbelMesh.position.set(side * halfW, roofBaseY - 0.05, cz);
+      const corbelMesh = new THREE.Mesh(eaveCorbelGeo, timberMat);
+      corbelMesh.position.set(side * halfW, roofBaseY - 0.04, cz);
       corbelMesh.rotation.y = side > 0 ? 0 : Math.PI;
-      corbelMesh.castShadow = true;
+      corbelMesh.castShadow = !isIOS;
       tagArchPart(corbelMesh, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       roofGroup.add(corbelMesh);
     }
   }
 
-  // 5. Pitched Swept Dormer Windows along the front roof slope
-  const dormerOffsets = buildingType === 'tavern' ? [-2.2, 2.2] : [0];
-  for (const dx of dormerOffsets) {
-    const dGroup = new THREE.Group();
-    dGroup.position.set(dx, roofBaseY + 0.72, halfD * 0.62);
-
-    const dWall = new THREE.Mesh(createWeatheredPlasterWallGeometry(1.25, 1.05, 1.35, { wobble: 0.03 }), wallMat);
-    dWall.castShadow = true;
-    tagArchPart(dWall, 'dormerWalls', 'Dormer Walls', 'wall', true);
-
-    const dRoof = new THREE.Mesh(new THREE.ConeGeometry(1.05, 0.82, 4, 3), roofMat);
-    dRoof.rotation.y = Math.PI / 4;
-    dRoof.position.y = 0.85;
-    dRoof.scale.set(1.2, 1, 1.35);
-    tagArchPart(dRoof, 'dormerRoofs', 'Dormer Roofs', 'roof', true);
-
-    const dPane = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.62, 0.08), windowGlassMat);
-    dPane.position.set(0, 0.06, 0.7);
-    dPane.userData.skipArchPick = true;
-    dPane.userData.noVertexWeathering = true;
-
-    const dFrame = new THREE.Mesh(createHandHewnTimberGeometry(0.76, 0.7, 0.1, { seed: 88 }), timberMat);
-    dFrame.position.set(0, 0.06, 0.68);
-    tagArchPart(dFrame, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
-
-    dGroup.add(dWall, dRoof, dPane, dFrame);
-    roofGroup.add(dGroup);
-  }
-
-  // 6. Weathered Stone Chimney with Corbel Cap & Clay Flue Pots
-  const chimneyH = 2.85;
-  const chimneyGeo = createWeatheredPlasterWallGeometry(1.15, chimneyH, 1.15, { wobble: 0.045, seed: 99 });
+  // 5. Storybook Stone Chimney with Corbel Cap, Clay Flue Pots & Rising Stylized Smoke Puffs!
+  const chimneyH = Math.max(2.95, peakH * 0.88);
+  const chX = -halfW * 0.48;
+  const chZ = -halfD * 0.44;
+  const chimneyGeo = createWeatheredPlasterWallGeometry(1.18, chimneyH, 1.18, { wobble: 0.042, seed: 99 + entitySeed });
   const chimney = new THREE.Mesh(chimneyGeo, stoneMat);
-  chimney.position.set(-halfW * 0.52, roofBaseY + chimneyH * 0.5, -halfD * 0.52);
+  chimney.position.set(chX, roofBaseY + chimneyH * 0.5, chZ);
   chimney.castShadow = true;
   tagArchPart(chimney, 'chimney', 'Stone Chimney', 'stone', true);
 
-  const chimneyCap = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.18, 1.38, 2, 1, 2), darkStoneMat);
-  chimneyCap.position.set(-halfW * 0.52, roofBaseY + chimneyH + 0.09, -halfD * 0.52);
+  const chimneyCap = new THREE.Mesh(
+    createHandHewnTimberGeometry(1.44, 0.22, 1.44, { bevelScale: 0.14, seed: 102 }),
+    darkStoneMat
+  );
+  chimneyCap.position.set(chX, roofBaseY + chimneyH + 0.1, chZ);
   tagArchPart(chimneyCap, 'chimney', 'Stone Chimney', 'stone', true);
 
   for (const cpx of [-0.22, 0.22]) {
     const pot = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.14, 0.16, 0.44, 8),
-      new THREE.MeshStandardMaterial({ color: '#A04D38', roughness: 0.78 })
+      new THREE.CylinderGeometry(0.14, 0.17, 0.44, 8),
+      new THREE.MeshStandardMaterial({ color: '#B55B41', roughness: 0.78 })
     );
-    pot.position.set(-halfW * 0.52 + cpx, roofBaseY + chimneyH + 0.38, -halfD * 0.52);
+    pot.position.set(chX + cpx, roofBaseY + chimneyH + 0.4, chZ);
     roofGroup.add(pot);
   }
   roofGroup.add(chimney, chimneyCap);
+
+  const smokePuffs = buildStylizedChimneySmokePuffs(
+    roofGroup,
+    chX,
+    roofBaseY + chimneyH + 0.58,
+    chZ,
+    entitySeed
+  );
+  roofGroup.userData.chimneySmokePuffs = smokePuffs;
 
   return roofGroup;
 }
@@ -807,36 +877,37 @@ export function createHandCarvedSignboardMesh(
     archPartLabel: string,
     archRole: 'wall' | 'roof' | 'stone' | 'trim' | 'door' | 'sign' | 'floor',
     archExterior: boolean
-  ) => void
+  ) => void,
+  signSeed = 0
 ): THREE.Group {
   const signGroup = new THREE.Group();
-  const signY = floorY + wallH - 0.22;
+  const signY = floorY + Math.min(wallH - 0.35, 3.85);
   signGroup.position.set(0, signY, hangZ);
 
-  // 1. Ornate Forged Iron Wall Gallows Arm projecting horizontally outward
-  const armLen = 1.35;
-  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, armLen), ironMat);
+  // 1. Friendly Chunky Beveled Timber Gallows Arm + Curved Knee Brace (reference-image timber bracket!)
+  const armLen = 1.55;
+  const arm = new THREE.Mesh(
+    createHandHewnTimberGeometry(0.18, 0.18, armLen, { curveAxis: 'z', bevelScale: 0.16, seed: 211 + signSeed }),
+    timberMat
+  );
   arm.position.set(0, 0, armLen * 0.5);
   arm.castShadow = true;
 
-  // Diagonal support knee brace
-  const brace = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.75), ironMat);
-  brace.position.set(0, -0.22, 0.35);
-  brace.rotation.x = -Math.PI / 4;
+  const brace = new THREE.Mesh(createCurvedCorbelGeometry(0.75, 0.72, 0.16), timberMat);
+  brace.position.set(0, -0.06, 0.04);
+  brace.rotation.y = -Math.PI / 2;
 
-  // Forged decorative scrollwork at arm tip
-  const scrollTip = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.02, 6, 12, Math.PI * 1.5), ironMat);
-  scrollTip.position.set(0, 0.06, armLen);
-  scrollTip.rotation.y = Math.PI / 2;
+  const ironCap = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.1), ironMat);
+  ironCap.position.set(0, 0, armLen);
 
-  signGroup.add(arm, brace, scrollTip);
+  signGroup.add(arm, brace, ironCap);
 
   // 2. Hanging Drop Chains
   const chainDrop = 0.38;
-  for (const cz of [armLen * 0.42, armLen * 0.88]) {
+  for (const cz of [armLen * 0.44, armLen * 0.88]) {
     for (let l = 0; l < 3; l++) {
       const link = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.012, 6, 8), ironMat);
-      link.position.set(0, -0.08 - l * 0.09, cz);
+      link.position.set(0, -0.1 - l * 0.09, cz);
       link.rotation.y = l % 2 === 0 ? 0 : Math.PI / 2;
       signGroup.add(link);
     }
@@ -899,25 +970,163 @@ export function createHandCarvedSignboardMesh(
     }
     tagArchPart(plaque, 'signBoard', 'Hanging Blacksmith Sign', 'sign', true);
     signGroup.add(plaque);
-  } else {
-    // Storybook Wooden Oval Cottage / Shop Board with Brass Border
-    const boardMat = new THREE.MeshStandardMaterial({ color: '#5C3820', roughness: 0.8 });
-    const boardGeo = createHandHewnTimberGeometry(0.12, 0.72, 1.15, { seed: 15 });
-    const board = new THREE.Mesh(boardGeo, boardMat);
+  } else if (buildingType === 'apothecary') {
+    // Apothecary Emblem: Carved Dark Oak Plaque with Glowing Emerald Potion Flask & Golden Crescent Moon
+    const plaqueMat = new THREE.MeshStandardMaterial({ color: '#38253E', roughness: 0.82 });
+    const plaqueGeo = createHandHewnTimberGeometry(0.12, 0.88, 0.96, { seed: 21 });
+    const plaque = new THREE.Mesh(plaqueGeo, plaqueMat);
+    plaque.position.set(0, boardCenterY, boardCenterZ);
+    plaque.castShadow = true;
+    const potionGlowMat = new THREE.MeshStandardMaterial({
+      color: '#34D399',
+      emissive: '#10B981',
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+    });
+    for (const side of [-1, 1]) {
+      const emblem = new THREE.Group();
+      emblem.position.set(side * 0.075, boardCenterY, boardCenterZ);
+      emblem.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      const flask = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), potionGlowMat);
+      flask.position.y = -0.08;
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 0.18, 8), goldMat);
+      neck.position.y = 0.09;
+      const crescent = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.025, 6, 14, Math.PI * 1.15), goldMat);
+      crescent.rotation.z = Math.PI * 0.45;
+      emblem.add(flask, neck, crescent);
+      signGroup.add(emblem);
+    }
+    tagArchPart(plaque, 'signBoard', 'Hanging Apothecary Sign', 'sign', true);
+    signGroup.add(plaque);
+  } else if (buildingType === 'bakery') {
+    // Bakery Emblem: Golden Crusted Loaf & Wheat Sheaf Signboard
+    const plaqueMat = new THREE.MeshStandardMaterial({ color: '#6E4223', roughness: 0.8 });
+    const plaqueGeo = createHandHewnTimberGeometry(0.12, 0.82, 1.05, { seed: 25 });
+    const plaque = new THREE.Mesh(plaqueGeo, plaqueMat);
+    plaque.position.set(0, boardCenterY, boardCenterZ);
+    plaque.castShadow = true;
+    const crustMat = new THREE.MeshStandardMaterial({ color: '#E8A84C', roughness: 0.65 });
+    for (const side of [-1, 1]) {
+      const emblem = new THREE.Group();
+      emblem.position.set(side * 0.075, boardCenterY, boardCenterZ);
+      emblem.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      const loaf = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), crustMat);
+      loaf.scale.set(1.35, 0.72, 0.45);
+      loaf.position.y = -0.05;
+      const wheat = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.024, 6, 16), goldMat);
+      emblem.add(loaf, wheat);
+      signGroup.add(emblem);
+    }
+    tagArchPart(plaque, 'signBoard', 'Hanging Bakery Sign', 'sign', true);
+    signGroup.add(plaque);
+  } else if (buildingType === 'butcher') {
+    // Butcher Emblem: Carved Cleaver & Linked Sausages Sign
+    const plaqueMat = new THREE.MeshStandardMaterial({ color: '#5A2A24', roughness: 0.82 });
+    const plaqueGeo = createHandHewnTimberGeometry(0.12, 0.82, 1.02, { seed: 29 });
+    const plaque = new THREE.Mesh(plaqueGeo, plaqueMat);
+    plaque.position.set(0, boardCenterY, boardCenterZ);
+    plaque.castShadow = true;
+    const sausageMat = new THREE.MeshStandardMaterial({ color: '#B44332', roughness: 0.52 });
+    for (const side of [-1, 1]) {
+      const emblem = new THREE.Group();
+      emblem.position.set(side * 0.075, boardCenterY, boardCenterZ);
+      emblem.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      for (const sx of [-0.14, 0, 0.14]) {
+        const link = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.16, 4, 8), sausageMat);
+        link.position.set(sx, 0.02, 0);
+        link.rotation.z = sx * 1.1;
+        emblem.add(link);
+      }
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.04), ironMat);
+      blade.position.y = -0.16;
+      emblem.add(blade);
+      signGroup.add(emblem);
+    }
+    tagArchPart(plaque, 'signBoard', 'Hanging Butcher Sign', 'sign', true);
+    signGroup.add(plaque);
+  } else if (buildingType === 'greengrocer') {
+    // Greengrocer Emblem: Orchard Harvest Apple & Leaf Wreath Sign
+    const plaqueMat = new THREE.MeshStandardMaterial({ color: '#3E5730', roughness: 0.82 });
+    const plaqueGeo = createHandHewnTimberGeometry(0.12, 0.82, 1.02, { seed: 31 });
+    const plaque = new THREE.Mesh(plaqueGeo, plaqueMat);
+    plaque.position.set(0, boardCenterY, boardCenterZ);
+    plaque.castShadow = true;
+    const appleMat = new THREE.MeshStandardMaterial({ color: '#DC2626', roughness: 0.45 });
+    const pumpkinMat = new THREE.MeshStandardMaterial({ color: '#EA580C', roughness: 0.55 });
+    for (const side of [-1, 1]) {
+      const emblem = new THREE.Group();
+      emblem.position.set(side * 0.075, boardCenterY, boardCenterZ);
+      emblem.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      const apple = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), appleMat);
+      apple.position.set(-0.1, 0.04, 0);
+      const pumpkin = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 8), pumpkinMat);
+      pumpkin.scale.set(1.2, 0.85, 0.7);
+      pumpkin.position.set(0.11, -0.05, 0);
+      emblem.add(apple, pumpkin);
+      signGroup.add(emblem);
+    }
+    tagArchPart(plaque, 'signBoard', 'Hanging Greengrocer Sign', 'sign', true);
+    signGroup.add(plaque);
+  } else if (signSeed % 2 === 0) {
+    // Reference-Image Carved Wooden Cobbler Boot Plaque!
+    const boardMat = new THREE.MeshStandardMaterial({ color: '#A36B3D', roughness: 0.78 });
+    const bootMat = new THREE.MeshStandardMaterial({ color: '#643A20', roughness: 0.76 });
+    const board = new THREE.Mesh(
+      createHandHewnTimberGeometry(0.12, 0.96, 0.78, { bevelScale: 0.16, seed: 15 + signSeed }),
+      boardMat
+    );
     board.position.set(0, boardCenterY, boardCenterZ);
     board.castShadow = true;
-
-    const goldBorder = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.025, 6, 16), goldMat);
-    goldBorder.position.set(0.07, boardCenterY, boardCenterZ);
-    goldBorder.rotation.y = Math.PI / 2;
-    tagArchPart(board, 'signBoard', 'Hanging Village Sign', 'sign', true);
-    signGroup.add(board, goldBorder);
+    for (const side of [-1, 1]) {
+      const bootG = new THREE.Group();
+      bootG.position.set(side * 0.075, boardCenterY, boardCenterZ);
+      bootG.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.46, 0.06), bootMat);
+      shaft.position.set(-0.04, 0.08, 0);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.18, 0.06), bootMat);
+      foot.position.set(0.06, -0.14, 0);
+      const cuff = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.09, 0.07), goldMat);
+      cuff.position.set(-0.04, 0.3, 0);
+      bootG.add(shaft, foot, cuff);
+      signGroup.add(bootG);
+    }
+    tagArchPart(board, 'signBoard', 'Hanging Cobbler Boot Sign', 'sign', true);
+    signGroup.add(board);
+  } else {
+    // Reference-Image Carved Wooden Fish Shop Plaque!
+    const boardMat = new THREE.MeshStandardMaterial({ color: '#9E683C', roughness: 0.78 });
+    const fishMat = new THREE.MeshStandardMaterial({ color: '#587A88', roughness: 0.7 });
+    const board = new THREE.Mesh(
+      createHandHewnTimberGeometry(0.12, 0.72, 1.15, { bevelScale: 0.16, seed: 19 + signSeed }),
+      boardMat
+    );
+    board.position.set(0, boardCenterY, boardCenterZ);
+    board.castShadow = true;
+    for (const side of [-1, 1]) {
+      const fishG = new THREE.Group();
+      fishG.position.set(side * 0.075, boardCenterY, boardCenterZ);
+      fishG.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), fishMat);
+      body.scale.set(1.6, 0.72, 0.25);
+      body.position.x = -0.06;
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.24, 4), fishMat);
+      tail.rotation.z = Math.PI / 2;
+      tail.scale.set(1, 1, 0.3);
+      tail.position.x = 0.28;
+      fishG.add(body, tail);
+      signGroup.add(fishG);
+    }
+    tagArchPart(board, 'signBoard', 'Hanging Fishmonger Sign', 'sign', true);
+    signGroup.add(board);
   }
 
   return signGroup;
 }
 
 export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildingSpec): THREE.Group {
+  if (spec.buildingType === 'castle') {
+    return buildStorybookCastleMesh(entity, spec);
+  }
   const root = new THREE.Group();
   // Walk-in building coordinates in spec are scaled by entity.scale in terrain.ts,
   // while Three.js scales the root group by entity.scale automatically. Use unscaled base dimensions here!
@@ -930,6 +1139,10 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     spec.hasSecondStory ??
     (spec.buildingType === 'tavern' ||
       spec.buildingType === 'cottage' ||
+      spec.buildingType === 'apothecary' ||
+      spec.buildingType === 'bakery' ||
+      spec.buildingType === 'butcher' ||
+      spec.buildingType === 'greengrocer' ||
       spec.buildingType === 'modernBuilding' ||
       spec.buildingType === 'scifiBuilding')
   );
@@ -941,55 +1154,101 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   const isScifi = spec.buildingType === 'scifiBuilding';
   const isModern = spec.buildingType === 'modernBuilding';
   const isTemple = spec.buildingType === 'stoneShrine';
+  const isOrganicVillage = !isScifi && !isModern;
+
+  // Deterministic per-building seed for varied roofs, signs, carts & foliage
+  let entitySeed = 17;
+  const seedKey = `${entity.id}:${entity.name}:${Math.round(entity.position.x)}`;
+  for (let i = 0; i < seedKey.length; i++) {
+    entitySeed = (entitySeed * 31 + seedKey.charCodeAt(i)) & 0x7fffffff;
+  }
+  const storybookTex = isOrganicVillage ? getStorybookTextures() : null;
+  const roofPalette = isOrganicVillage && !isTemple
+    ? getStorybookRoofPalette(spec.buildingType, entitySeed)
+    : null;
+  const jettyOut = isOrganicVillage && !isTemple && isTwoStory ? 0.44 : 0;
+  const upperHalfW = halfW + jettyOut;
+  const upperHalfD = halfD + jettyOut;
 
   const stoneMat = new THREE.MeshStandardMaterial({
-    color: isScifi ? '#1E293B' : isModern ? '#334155' : '#6A707A',
-    roughness: isScifi ? 0.45 : 0.9,
-    metalness: isScifi ? 0.55 : 0.05,
+    color: isScifi ? '#1E293B' : isModern ? '#334155' : '#AEA79A',
+    map: storybookTex?.stoneMap ?? null,
+    bumpMap: storybookTex?.stoneBump ?? null,
+    bumpScale: 0.042,
+    roughness: isScifi ? 0.45 : 0.88,
+    metalness: isScifi ? 0.55 : 0.04,
+    vertexColors: isOrganicVillage,
   });
   const darkStoneMat = new THREE.MeshStandardMaterial({
-    color: isScifi ? '#0F172A' : '#474C55',
+    color: isScifi ? '#0F172A' : '#736E66',
+    map: storybookTex?.stoneMap ?? null,
     roughness: 0.88,
   });
   const woodFloorMat = new THREE.MeshStandardMaterial({
-    color: isScifi ? '#1E293B' : isTemple ? '#57534E' : isModern ? '#855836' : '#6E472B',
+    color: isScifi ? '#1E293B' : isTemple ? '#57534E' : isModern ? '#855836' : '#855836',
+    map: storybookTex?.timberMap ?? null,
     roughness: isModern ? 0.55 : 0.82,
-    metalness: isScifi ? 0.45 : 0.05,
+    metalness: isScifi ? 0.45 : 0.04,
   });
   const plankSeamMat = new THREE.MeshStandardMaterial({
-    color: isScifi ? '#0EA5E9' : isTemple ? '#44403C' : '#4A2E1A',
+    color: isScifi ? '#0EA5E9' : isTemple ? '#44403C' : '#56361F',
     emissive: isScifi ? '#0284C7' : '#000000',
     emissiveIntensity: isScifi ? 0.45 : 0,
     roughness: 0.85,
   });
+  const defaultWallColor = isScifi
+    ? '#334155'
+    : isModern
+      ? '#F1F5F9'
+      : isTemple
+        ? '#78716C'
+        : spec.buildingType === 'blacksmith'
+          ? '#E6DAC6'
+          : spec.buildingType === 'apothecary'
+            ? '#EFE8DC'
+            : spec.buildingType === 'bakery'
+              ? '#F9EEDB'
+              : spec.buildingType === 'butcher'
+                ? '#F3E5D2'
+                : spec.buildingType === 'greengrocer'
+                  ? '#F6EFE0'
+                  : '#F4EBDC';
   const wallMat = new THREE.MeshStandardMaterial({
-    color:
-      entity.styleTint ??
-      (isScifi
-        ? '#334155'
-        : isModern
-          ? '#F1F5F9'
-          : isTemple
-            ? '#78716C'
-            : spec.buildingType === 'blacksmith'
-              ? '#B8A996'
-              : '#E5D7C1'),
-    roughness: isScifi ? 0.38 : 0.84,
-    metalness: isScifi ? 0.42 : 0.04,
+    color: entity.styleTint ?? defaultWallColor,
+    map: storybookTex?.plasterMap ?? null,
+    bumpMap: storybookTex?.plasterBump ?? null,
+    bumpScale: 0.036,
+    roughness: isScifi ? 0.38 : 0.88,
+    metalness: isScifi ? 0.42 : 0.02,
+    vertexColors: isOrganicVillage,
   });
+  // Friendly warm-caramel beveled timber beams (paired with high-value wood grain map so never muddy/black!)
   const timberMat = new THREE.MeshStandardMaterial({
-    color: isScifi ? '#0F172A' : isModern ? '#1E293B' : '#4E321D',
-    roughness: 0.84,
+    color: isScifi ? '#0F172A' : isModern ? '#1E293B' : '#8D5B34',
+    map: storybookTex?.timberMap ?? null,
+    bumpMap: storybookTex?.timberBump ?? null,
+    bumpScale: 0.03,
+    roughness: 0.82,
+    vertexColors: isOrganicVillage,
   });
   const furnitureWoodMat = new THREE.MeshStandardMaterial({
-    color: isScifi ? '#334155' : '#7C5132',
+    color: isScifi ? '#334155' : '#A0693F',
+    map: storybookTex?.timberMap ?? null,
     roughness: 0.78,
   });
+  const roofColor = isScifi
+    ? '#0F172A'
+    : isModern
+      ? '#1E293B'
+      : isTemple
+        ? '#57534E'
+        : roofPalette?.baseHex ?? '#7D415A';
   const roofMat = new THREE.MeshStandardMaterial({
-    color: isScifi ? '#0F172A' : isModern ? '#1E293B' : isTemple ? '#57534E' : '#7A3424',
+    color: roofColor,
+    map: storybookTex?.roofMap ?? null,
     roughness: 0.8,
   });
-  const mossMat = new THREE.MeshStandardMaterial({ color: '#3F6E38', roughness: 0.88 });
+  const mossMat = new THREE.MeshStandardMaterial({ color: '#588B38', roughness: 0.88 });
   const ironMat = new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.35, metalness: 0.82 });
   const goldMat = new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.32, metalness: 0.72 });
   const lanternGlowMat = new THREE.MeshStandardMaterial({
@@ -999,12 +1258,12 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     roughness: 0.2,
   });
   const windowGlassMat = new THREE.MeshStandardMaterial({
-    color: isScifi ? '#7DD3FC' : '#FFE4A0',
+    color: isScifi ? '#7DD3FC' : '#7999B8',
     emissive: isScifi ? '#0284C7' : '#F59E0B',
-    emissiveIntensity: 0.65,
+    emissiveIntensity: isScifi ? 0.68 : 0.42,
     transparent: true,
-    opacity: 0.72,
-    roughness: 0.18,
+    opacity: 0.84,
+    roughness: 0.2,
   });
 
   // Helper to tag paintable architectural sub-meshes consistently
@@ -1021,12 +1280,15 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     m.userData.archExterior = archExterior;
   };
 
-  // 1. Stone Foundation Plinth & Detailed Wooden Plank Floor
-  const plinth = new THREE.Mesh(
-    new THREE.BoxGeometry(halfW * 2 + 0.6, floorY, halfD * 2 + 0.6, 8, 2, 8),
-    stoneMat
-  );
-  plinth.geometry.translate(0, floorY * 0.5, 0);
+  // 1. Irregular Stone Foundation Plinth & Detailed Wooden Plank Floor
+  const plinthGeo = isOrganicVillage
+    ? createWeatheredPlasterWallGeometry(halfW * 2 + 0.72, Math.max(0.28, floorY + 0.18), halfD * 2 + 0.72, {
+        wobble: 0.055,
+        seed: 3,
+      })
+    : new THREE.BoxGeometry(halfW * 2 + 0.6, floorY, halfD * 2 + 0.6, 8, 2, 8);
+  plinthGeo.translate(0, floorY * 0.5, 0);
+  const plinth = new THREE.Mesh(plinthGeo, stoneMat);
   plinth.position.y = 0;
   plinth.receiveShadow = true;
   tagArchPart(plinth, 'foundation', 'Stone Foundation', 'stone', true);
@@ -1050,14 +1312,76 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     seam.userData.skipArchPick = true;
     root.add(seam);
   }
-  const threshold = new THREE.Mesh(new THREE.BoxGeometry(doorHalfW * 2.4, 0.1, 1.35, 4, 1, 2), darkStoneMat);
+  const threshold = new THREE.Mesh(
+    isOrganicVillage
+      ? createHandHewnTimberGeometry(doorHalfW * 2.45, 0.14, 1.42, { seed: 9, bowAmount: 0.02 })
+      : new THREE.BoxGeometry(doorHalfW * 2.4, 0.1, 1.35, 4, 1, 2),
+    darkStoneMat
+  );
   threshold.position.set(0, floorY * 0.65, halfD + 0.32);
   threshold.receiveShadow = true;
   tagArchPart(threshold, 'foundation', 'Stone Foundation', 'stone', true);
   root.add(threshold);
 
-  // 2. Perimeter Walls with Front Doorway Gap & Framed Windows (subdivided + base-aligned at Y=0 for organic weathering)
-  const backWallGeo = new THREE.BoxGeometry(halfW * 2, wallH, wallT, 10, 6, 1);
+  // Base organic grounding: foundation skirt boulders, grass tufts, and climbing autumn/moss ivy at corners
+  if (isOrganicVillage) {
+    const bGeo = new THREE.DodecahedronGeometry(0.32, 1);
+    const seedBase = Math.round(halfW * 13 + halfD * 7);
+    const addFoundationStone = (fx: number, fz: number, idx: number) => {
+      const rock = new THREE.Mesh(bGeo, idx % 2 === 0 ? stoneMat : darkStoneMat);
+      const sx = 0.75 + ((idx * 37 + seedBase) % 5) * 0.14;
+      const sy = 0.48 + ((idx * 19 + seedBase) % 4) * 0.12;
+      const sz = 0.72 + ((idx * 23 + seedBase) % 5) * 0.13;
+      rock.scale.set(sx, sy, sz);
+      rock.position.set(fx, Math.max(0.06, floorY * 0.42), fz);
+      rock.rotation.set(0.12 * (idx % 3), idx * 0.85, 0.08 * ((idx + 1) % 3));
+      rock.castShadow = true;
+      rock.receiveShadow = true;
+      tagArchPart(rock, 'foundation', 'Stone Foundation', 'stone', true);
+      root.add(rock);
+    };
+    let sIdx = 0;
+    for (let px = -halfW - 0.15; px <= halfW + 0.15; px += 1.05) {
+      addFoundationStone(px, -halfD - 0.28, sIdx++);
+      if (Math.abs(px) > doorHalfW + 0.55) {
+        addFoundationStone(px, halfD + 0.28, sIdx++);
+      }
+    }
+    for (let pz = -halfD + 0.65; pz <= halfD - 0.65; pz += 1.05) {
+      addFoundationStone(-halfW - 0.28, pz, sIdx++);
+      addFoundationStone(halfW + 0.28, pz, sIdx++);
+    }
+    // Wider chamfered stone plinth skirt band anchoring the ground floor
+    const stoneSkirtH = 0.88;
+    const skirtBack = new THREE.Mesh(
+      createWeatheredPlasterWallGeometry(halfW * 2 + 0.42, stoneSkirtH, 0.28, { wobble: 0.03, seed: 12 }),
+      stoneMat
+    );
+    skirtBack.position.set(0, floorY + stoneSkirtH * 0.5, -halfD - 0.1);
+    skirtBack.receiveShadow = true;
+    tagArchPart(skirtBack, 'foundation', 'Stone Foundation', 'stone', true);
+    root.add(skirtBack);
+    for (const side of [-1, 1]) {
+      const skirtSide = new THREE.Mesh(
+        createWeatheredPlasterWallGeometry(0.28, stoneSkirtH, halfD * 2 + 0.42, { wobble: 0.03, seed: 14 + side }),
+        stoneMat
+      );
+      skirtSide.position.set(side * (halfW + 0.1), floorY + stoneSkirtH * 0.5, 0);
+      skirtSide.receiveShadow = true;
+      tagArchPart(skirtSide, 'foundation', 'Stone Foundation', 'stone', true);
+      root.add(skirtSide);
+    }
+  }
+
+  // 2. Perimeter Walls with Front Doorway Gap & Framed Windows (hand-hewn plaster with upper-story taper/flare)
+  const wallWobble = isOrganicVillage ? 0.052 : 0.01;
+  const backWallGeo = isOrganicVillage
+    ? createWeatheredPlasterWallGeometry(halfW * 2, wallH, wallT, {
+        wobble: wallWobble,
+        flareUpper: isTwoStory,
+        seed: 11,
+      })
+    : new THREE.BoxGeometry(halfW * 2, wallH, wallT, 10, 6, 1);
   backWallGeo.translate(0, wallH * 0.5, 0);
   const backWall = new THREE.Mesh(backWallGeo, wallMat);
   backWall.position.set(0, floorY, -halfD);
@@ -1065,7 +1389,13 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   backWall.receiveShadow = true;
   tagArchPart(backWall, 'backWall', 'Back Wall', 'wall', true);
 
-  const leftWallGeo = new THREE.BoxGeometry(wallT, wallH, halfD * 2, 1, 6, 10);
+  const leftWallGeo = isOrganicVillage
+    ? createWeatheredPlasterWallGeometry(wallT, wallH, halfD * 2, {
+        wobble: wallWobble,
+        flareUpper: isTwoStory,
+        seed: 22,
+      })
+    : new THREE.BoxGeometry(wallT, wallH, halfD * 2, 1, 6, 10);
   leftWallGeo.translate(0, wallH * 0.5, 0);
   const leftWall = new THREE.Mesh(leftWallGeo, wallMat);
   leftWall.position.set(-halfW, floorY, 0);
@@ -1073,7 +1403,13 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   leftWall.receiveShadow = true;
   tagArchPart(leftWall, 'leftWall', 'Left Wall', 'wall', true);
 
-  const rightWallGeo = new THREE.BoxGeometry(wallT, wallH, halfD * 2, 1, 6, 10);
+  const rightWallGeo = isOrganicVillage
+    ? createWeatheredPlasterWallGeometry(wallT, wallH, halfD * 2, {
+        wobble: wallWobble,
+        flareUpper: isTwoStory,
+        seed: 33,
+      })
+    : new THREE.BoxGeometry(wallT, wallH, halfD * 2, 1, 6, 10);
   rightWallGeo.translate(0, wallH * 0.5, 0);
   const rightWall = new THREE.Mesh(rightWallGeo, wallMat);
   rightWall.position.set(halfW, floorY, 0);
@@ -1083,7 +1419,13 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
 
   const frontSegW = Math.max(0.6, halfW - doorHalfW);
   const frontSegCenter = doorHalfW + frontSegW * 0.5;
-  const frontLeftWallGeo = new THREE.BoxGeometry(frontSegW, wallH, wallT, 5, 6, 1);
+  const frontLeftWallGeo = isOrganicVillage
+    ? createWeatheredPlasterWallGeometry(frontSegW, wallH, wallT, {
+        wobble: wallWobble,
+        flareUpper: isTwoStory,
+        seed: 44,
+      })
+    : new THREE.BoxGeometry(frontSegW, wallH, wallT, 5, 6, 1);
   frontLeftWallGeo.translate(0, wallH * 0.5, 0);
   const frontLeftWall = new THREE.Mesh(frontLeftWallGeo, wallMat);
   frontLeftWall.position.set(-frontSegCenter, floorY, halfD);
@@ -1091,7 +1433,13 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   frontLeftWall.receiveShadow = true;
   tagArchPart(frontLeftWall, 'frontLeftWall', 'Front Left Wall', 'wall', true);
 
-  const frontRightWallGeo = new THREE.BoxGeometry(frontSegW, wallH, wallT, 5, 6, 1);
+  const frontRightWallGeo = isOrganicVillage
+    ? createWeatheredPlasterWallGeometry(frontSegW, wallH, wallT, {
+        wobble: wallWobble,
+        flareUpper: isTwoStory,
+        seed: 55,
+      })
+    : new THREE.BoxGeometry(frontSegW, wallH, wallT, 5, 6, 1);
   frontRightWallGeo.translate(0, wallH * 0.5, 0);
   const frontRightWall = new THREE.Mesh(frontRightWallGeo, wallMat);
   frontRightWall.position.set(frontSegCenter, floorY, halfD);
@@ -1099,34 +1447,51 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   frontRightWall.receiveShadow = true;
   tagArchPart(frontRightWall, 'frontRightWall', 'Front Right Wall', 'wall', true);
 
-  // Doorway header beam above front entrance
+  // Doorway header beam & plaster above front entrance
   const doorH = Math.min(wallH - 0.55, 2.55);
   const doorHeaderH = Math.max(0.35, wallH - doorH);
-  const doorHeader = new THREE.Mesh(
-    new THREE.BoxGeometry(doorHalfW * 2 + 0.2, doorHeaderH, wallT + 0.06, 4, 2, 1),
-    timberMat
-  );
+  const doorHeaderGeo = isOrganicVillage
+    ? createHandHewnTimberGeometry(doorHalfW * 2 + 0.24, doorHeaderH, wallT + 0.08, {
+        curveAxis: 'x',
+        bowAmount: 0.03,
+        seed: 61,
+      })
+    : new THREE.BoxGeometry(doorHalfW * 2 + 0.2, doorHeaderH, wallT + 0.06, 4, 2, 1);
+  const doorHeader = new THREE.Mesh(doorHeaderGeo, timberMat);
   doorHeader.position.set(0, floorY + doorH + doorHeaderH * 0.5, halfD);
   tagArchPart(doorHeader, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
   root.add(backWall, leftWall, rightWall, frontLeftWall, frontRightWall, doorHeader);
 
-  // Corner & intermediate timber framing posts + stone corner quoins + half-timber X-bracing
+  // Corner & intermediate hand-hewn timber framing posts + irregular corner quoins + curved bracing
+  let pSeed = 101;
   for (const px of [-halfW, -doorHalfW, doorHalfW, halfW]) {
     for (const pz of [-halfD, halfD]) {
       if (Math.abs(px) === doorHalfW && pz < 0) continue;
-      const post = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.14, wallH + 0.12, wallT + 0.14, 1, 5, 1), timberMat);
+      pSeed += 7;
+      const postGeo = isOrganicVillage
+        ? createHandHewnTimberGeometry(wallT + 0.16, wallH + 0.14, wallT + 0.16, {
+            curveAxis: 'y',
+            bowAmount: 0.028,
+            seed: pSeed,
+          })
+        : new THREE.BoxGeometry(wallT + 0.14, wallH + 0.12, wallT + 0.14, 1, 5, 1);
+      const post = new THREE.Mesh(postGeo, timberMat);
       post.position.set(px, floorY + wallH * 0.5, pz);
       post.castShadow = true;
       tagArchPart(post, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       root.add(post);
-      if (!isScifi && !isModern && Math.abs(px) === halfW) {
-        // Chamfered corner stone quoins anchoring timber corners into plinth
-        for (let q = 0; q < 3; q++) {
-          const quoin = new THREE.Mesh(
-            new THREE.BoxGeometry(wallT + 0.24, 0.36, wallT + 0.24, 2, 2, 2),
-            q % 2 === 0 ? stoneMat : darkStoneMat
-          );
-          quoin.position.set(px, floorY + 0.24 + q * 0.44, pz);
+      if (isOrganicVillage && Math.abs(px) === halfW) {
+        // Staggered chamfered corner stone quoins anchoring timber corners into plinth
+        for (let q = 0; q < 4; q++) {
+          const qW = wallT + 0.22 + (q % 2) * 0.08;
+          const qGeo = createHandHewnTimberGeometry(qW, 0.34, qW, {
+            bowAmount: 0.012,
+            bevelScale: 0.06,
+            seed: pSeed + q * 3,
+          });
+          const quoin = new THREE.Mesh(qGeo, q % 2 === 0 ? stoneMat : darkStoneMat);
+          quoin.position.set(px + (q % 2 === 0 ? 0.02 : -0.02), floorY + 0.22 + q * 0.42, pz);
+          quoin.rotation.y = ((q % 3) - 1) * 0.04;
           quoin.castShadow = true;
           tagArchPart(quoin, 'stoneTrim', 'Corner Stonework & Sills', 'stone', true);
           root.add(quoin);
@@ -1136,94 +1501,393 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   }
 
   if (!isScifi && !isModern && !isTemple) {
-    // Upper half-timber horizontal wall plate & refined X-bracing on front & side walls
-    for (const zWall of [-halfD, halfD]) {
-      const topPlate = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.14, 0.14, wallT + 0.12, 6, 1, 1), timberMat);
-      topPlate.position.set(0, floorY + wallH - 0.12, zWall);
-      const midRail = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.08, 0.1, wallT + 0.1, 6, 1, 1), timberMat);
-      midRail.position.set(0, floorY + (isTwoStory ? 2.75 : wallH * 0.44), zWall);
-      tagArchPart(topPlate, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
-      tagArchPart(midRail, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
-      root.add(topPlate, midRail);
+    // 2b. True Overhanging Second Story (Jettying) with Angled 3D Wooden Knee-Braces & Chunky Beveled Framing!
+    const upperWallH = Math.max(1.8, floorY + wallH - loftY);
+    if (isTwoStory && jettyOut > 0.01) {
+      // Exterior jettied upper-story plaster shell stepping OUT by jettyOut around all 4 sides
+      // (keeps walkable interior & stairs 100% unobstructed!)
+      const jFront = new THREE.Mesh(
+        createWeatheredPlasterWallGeometry(upperHalfW * 2, upperWallH, jettyOut + 0.12, { wobble: 0.04, seed: 201 }),
+        wallMat
+      );
+      jFront.position.set(0, loftY + upperWallH * 0.5, halfD + jettyOut * 0.5);
+      jFront.castShadow = true;
+      jFront.receiveShadow = true;
+      tagArchPart(jFront, 'frontLeftWall', 'Upper Overhang Wall', 'wall', true);
 
-      if (isTwoStory) {
-        // Horizontal timber belt course dividing 1st and 2nd stories
-        const beltBeam = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.18, 0.22, wallT + 0.14, 6, 1, 1), timberMat);
-        beltBeam.position.set(0, loftY, zWall);
-        tagArchPart(beltBeam, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
-        root.add(beltBeam);
+      const jBack = new THREE.Mesh(
+        createWeatheredPlasterWallGeometry(upperHalfW * 2, upperWallH, jettyOut + 0.12, { wobble: 0.04, seed: 202 }),
+        wallMat
+      );
+      jBack.position.set(0, loftY + upperWallH * 0.5, -halfD - jettyOut * 0.5);
+      jBack.castShadow = true;
+      jBack.receiveShadow = true;
+      tagArchPart(jBack, 'backWall', 'Upper Overhang Wall', 'wall', true);
+
+      const jLeft = new THREE.Mesh(
+        createWeatheredPlasterWallGeometry(jettyOut + 0.12, upperWallH, upperHalfD * 2, { wobble: 0.04, seed: 203 }),
+        wallMat
+      );
+      jLeft.position.set(-halfW - jettyOut * 0.5, loftY + upperWallH * 0.5, 0);
+      jLeft.castShadow = true;
+      jLeft.receiveShadow = true;
+      tagArchPart(jLeft, 'leftWall', 'Upper Overhang Wall', 'wall', true);
+
+      const jRight = new THREE.Mesh(
+        createWeatheredPlasterWallGeometry(jettyOut + 0.12, upperWallH, upperHalfD * 2, { wobble: 0.04, seed: 204 }),
+        wallMat
+      );
+      jRight.position.set(halfW + jettyOut * 0.5, loftY + upperWallH * 0.5, 0);
+      jRight.castShadow = true;
+      jRight.receiveShadow = true;
+      tagArchPart(jRight, 'rightWall', 'Upper Overhang Wall', 'wall', true);
+      root.add(jFront, jBack, jLeft, jRight);
+
+      // Heavy beveled jetty floor beams, upper wall plates, corner posts & X-bracing on the overhanging story
+      const jettyCornerPosts: Array<[number, number]> = [
+        [-upperHalfW, upperHalfD],
+        [upperHalfW, upperHalfD],
+        [-upperHalfW, -upperHalfD],
+        [upperHalfW, -upperHalfD],
+        [-upperHalfW * 0.36, upperHalfD],
+        [upperHalfW * 0.36, upperHalfD],
+        [-upperHalfW * 0.36, -upperHalfD],
+        [upperHalfW * 0.36, -upperHalfD],
+      ];
+      for (let i = 0; i < jettyCornerPosts.length; i++) {
+        const [jpx, jpz] = jettyCornerPosts[i];
+        const jPost = new THREE.Mesh(
+          createHandHewnTimberGeometry(0.28, upperWallH + 0.18, 0.28, { curveAxis: 'y', bevelScale: 0.16, seed: 210 + i }),
+          timberMat
+        );
+        jPost.position.set(jpx, loftY + upperWallH * 0.5, jpz);
+        jPost.castShadow = true;
+        tagArchPart(jPost, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+        root.add(jPost);
+      }
+
+      for (const zEdge of [-upperHalfD, upperHalfD]) {
+        for (const beamY of [loftY + 0.04, floorY + wallH - 0.1]) {
+          const jBeam = new THREE.Mesh(
+            createHandHewnTimberGeometry(upperHalfW * 2 + 0.36, 0.28, 0.3, { curveAxis: 'x', bevelScale: 0.16, seed: 225 }),
+            timberMat
+          );
+          jBeam.position.set(0, beamY, zEdge);
+          jBeam.castShadow = true;
+          tagArchPart(jBeam, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+          root.add(jBeam);
+        }
+      }
+      for (const xEdge of [-upperHalfW, upperHalfW]) {
+        for (const beamY of [loftY + 0.04, floorY + wallH - 0.1]) {
+          const jSideBeam = new THREE.Mesh(
+            createHandHewnTimberGeometry(0.3, 0.28, upperHalfD * 2 + 0.36, { curveAxis: 'z', bevelScale: 0.16, seed: 230 }),
+            timberMat
+          );
+          jSideBeam.position.set(xEdge, beamY, 0);
+          jSideBeam.castShadow = true;
+          tagArchPart(jSideBeam, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+          root.add(jSideBeam);
+        }
+      }
+
+      // Bold angled/curved 3D wooden knee-braces supporting the overhanging second story on all 4 sides!
+      const jettyCorbelGeo = createCurvedCorbelGeometry(0.68, 0.86, 0.21);
+      const frontBraceXs = [-halfW + 0.35, -doorHalfW - 0.45, doorHalfW + 0.45, halfW - 0.35];
+      for (const bx of frontBraceXs) {
+        for (const zDir of [-1, 1]) {
+          const kb = new THREE.Mesh(jettyCorbelGeo, timberMat);
+          kb.position.set(bx, loftY - 0.04, zDir * halfD);
+          kb.rotation.y = zDir > 0 ? -Math.PI / 2 : Math.PI / 2;
+          kb.castShadow = !isIOSDevice();
+          tagArchPart(kb, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+          root.add(kb);
+        }
+      }
+      const sideBraceCount = Math.max(3, Math.floor(halfD / 1.45));
+      for (let sb = 0; sb <= sideBraceCount; sb++) {
+        const bz = -halfD + 0.55 + sb * ((halfD * 2 - 1.1) / Math.max(1, sideBraceCount));
+        for (const xDir of [-1, 1]) {
+          const kb = new THREE.Mesh(jettyCorbelGeo, timberMat);
+          kb.position.set(xDir * halfW, loftY - 0.04, bz);
+          kb.rotation.y = xDir > 0 ? 0 : Math.PI;
+          kb.castShadow = !isIOSDevice();
+          tagArchPart(kb, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+          root.add(kb);
+        }
+      }
+    } else {
+      // Single-story wall plates & beams
+      for (const zWall of [-halfD, halfD]) {
+        const topPlate = new THREE.Mesh(
+          createHandHewnTimberGeometry(halfW * 2 + 0.24, 0.22, wallT + 0.18, { curveAxis: 'x', bevelScale: 0.16, seed: 112 }),
+          timberMat
+        );
+        topPlate.position.set(0, floorY + wallH - 0.12, zWall);
+        tagArchPart(topPlate, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+        root.add(topPlate);
+      }
+      for (const side of [-1, 1]) {
+        const sidePlate = new THREE.Mesh(
+          createHandHewnTimberGeometry(wallT + 0.18, 0.22, halfD * 2 + 0.24, { curveAxis: 'z', bevelScale: 0.16, seed: 141 + side }),
+          timberMat
+        );
+        sidePlate.position.set(side * halfW, floorY + wallH - 0.12, 0);
+        tagArchPart(sidePlate, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+        root.add(sidePlate);
       }
     }
-    const braceLen = Math.hypot(frontSegW * 0.86, wallH * 0.44);
-    const braceAng = Math.atan2(wallH * 0.44, frontSegW * 0.86);
+
+    // Protruding 3D Ground-Floor Mid-Rails & Cross-Bracing (never flat planes!)
+    for (const zWall of [-halfD, halfD]) {
+      const midRail = new THREE.Mesh(
+        createHandHewnTimberGeometry(halfW * 2 + 0.16, 0.18, wallT + 0.18, { curveAxis: 'x', bevelScale: 0.16, seed: 118 }),
+        timberMat
+      );
+      midRail.position.set(0, floorY + (isTwoStory ? 2.68 : wallH * 0.44), zWall);
+      tagArchPart(midRail, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+      root.add(midRail);
+    }
+    const braceLen = Math.hypot(frontSegW * 0.84, (isTwoStory ? 2.45 : wallH * 0.48));
+    const braceAng = Math.atan2(isTwoStory ? 2.45 : wallH * 0.48, frontSegW * 0.84);
     for (const side of [-1, 1]) {
       for (const diag of [-1, 1]) {
-        const brace = new THREE.Mesh(new THREE.BoxGeometry(braceLen, 0.09, wallT + 0.1, 4, 1, 1), timberMat);
-        brace.position.set(side * frontSegCenter, floorY + (isTwoStory ? 1.55 : wallH * 0.72), halfD);
+        const brace = new THREE.Mesh(
+          createHandHewnTimberGeometry(braceLen, 0.16, wallT + 0.18, { curveAxis: 'x', bevelScale: 0.16, seed: 130 + side + diag }),
+          timberMat
+        );
+        brace.position.set(side * frontSegCenter, floorY + 1.48, halfD);
         brace.rotation.z = diag * braceAng;
         tagArchPart(brace, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
         root.add(brace);
       }
-      const sidePlate = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.12, 0.14, halfD * 2 + 0.14, 1, 1, 6), timberMat);
-      sidePlate.position.set(side * halfW, floorY + wallH - 0.12, 0);
-      tagArchPart(sidePlate, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
-      root.add(sidePlate);
-
-      if (isTwoStory) {
-        const sideBelt = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.14, 0.22, halfD * 2 + 0.18, 1, 1, 6), timberMat);
-        sideBelt.position.set(side * halfW, loftY, 0);
-        tagArchPart(sideBelt, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
-        root.add(sideBelt);
-      }
     }
   }
 
-  // Paned Windows on Front, Left, Right, and Rear Walls
-  const addWindow = (wx: number, wy: number, wz: number, rotY: number, winW = 1.38, winH = 1.12) => {
+  // Hand-Hewn Recessed Leaded-Diamond Windows with Beveled Wooden Shutters & Jutting Flower Boxes!
+  const shutterWoodMat = new THREE.MeshStandardMaterial({
+    color: spec.buildingType === 'apothecary' ? '#5A4A7E' : spec.buildingType === 'bakery' ? '#9C5E34' : '#4C6F42',
+    map: storybookTex?.timberMap ?? null,
+    roughness: 0.82,
+  });
+  const flowerColors = ['#F43F5E', '#FBBF24', '#EC4899', '#FB923C'];
+  const addWindow = (wx: number, wy: number, wz: number, rotY: number, winW = 1.38, winH = 1.12, addFlowerBox = true) => {
     const winGroup = new THREE.Group();
     winGroup.position.set(wx, wy, wz);
     winGroup.rotation.y = rotY;
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.18, winH + 0.18, wallT + 0.12), timberMat);
-    const pane = new THREE.Mesh(new THREE.BoxGeometry(winW, winH, wallT + 0.16), windowGlassMat);
-    const mullionV = new THREE.Mesh(new THREE.BoxGeometry(0.07, winH, wallT + 0.18), timberMat);
-    const mullionH = new THREE.Mesh(new THREE.BoxGeometry(winW, 0.07, wallT + 0.18), timberMat);
-    const sill = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.34, 0.1, wallT + 0.32), stoneMat);
-    sill.position.y = -winH * 0.5 - 0.06;
-    tagArchPart(frame, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
-    tagArchPart(mullionV, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
-    tagArchPart(mullionH, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
-    tagArchPart(sill, 'stoneTrim', 'Corner Stonework & Sills', 'stone', true);
-    pane.userData.skipArchPick = true;
-    pane.userData.noVertexWeathering = true;
-    winGroup.add(frame, pane, mullionV, mullionH, sill);
+    const fT = 0.16;
+    const fD = wallT + 0.24;
+
+    if (isOrganicVillage) {
+      // 4-piece deep beveled timber window reveal framing recessed leaded-diamond glass!
+      const topLintel = new THREE.Mesh(
+        createHandHewnTimberGeometry(winW + fT * 2.4, fT * 1.15, fD + 0.08, { bevelScale: 0.16, seed: Math.round(wx * 7 + wy) }),
+        timberMat
+      );
+      topLintel.position.set(0, winH * 0.5 + fT * 0.5, 0.04);
+      const sill = new THREE.Mesh(
+        createHandHewnTimberGeometry(winW + 0.42, 0.16, fD + 0.28, { bevelScale: 0.16, seed: Math.round(wz * 11) }),
+        timberMat
+      );
+      sill.position.set(0, -winH * 0.5 - 0.08, 0.12);
+      const jambL = new THREE.Mesh(
+        createHandHewnTimberGeometry(fT, winH + 0.04, fD, { curveAxis: 'y', bevelScale: 0.16, seed: 311 }),
+        timberMat
+      );
+      jambL.position.set(-winW * 0.5 - fT * 0.45, 0, 0.02);
+      const jambR = jambL.clone();
+      jambR.position.x = winW * 0.5 + fT * 0.45;
+
+      // Recessed glass pane set cleanly inside the deep timber reveal
+      const pane = new THREE.Mesh(new THREE.BoxGeometry(winW, winH, wallT * 0.65), windowGlassMat);
+      pane.position.z = -0.02;
+      pane.userData.skipArchPick = true;
+      pane.userData.noVertexWeathering = true;
+
+      // 3D Center Mullion + Crisp Diagonal Leaded-Diamond Lattice Bars (+45 / -45 deg)!
+      const mullionV = new THREE.Mesh(new THREE.BoxGeometry(0.08, winH, wallT + 0.12), timberMat);
+      const mullionH = new THREE.Mesh(new THREE.BoxGeometry(winW, 0.075, wallT + 0.12), timberMat);
+      const diagLen = Math.min(winW, winH) * 0.92;
+      for (const ox of [-winW * 0.24, winW * 0.24]) {
+        for (const ang of [Math.PI / 4, -Math.PI / 4]) {
+          const leadBar = new THREE.Mesh(new THREE.BoxGeometry(0.036, diagLen, 0.04), ironMat);
+          leadBar.position.set(ox, 0, wallT * 0.34);
+          leadBar.rotation.z = ang;
+          leadBar.userData.skipArchPick = true;
+          winGroup.add(leadBar);
+        }
+      }
+
+      tagArchPart(topLintel, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+      tagArchPart(sill, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+      tagArchPart(jambL, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+      tagArchPart(jambR, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+      tagArchPart(mullionV, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+      tagArchPart(mullionH, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+      winGroup.add(topLintel, sill, jambL, jambR, pane, mullionV, mullionH);
+
+      // Slightly asymmetrical beveled wooden exterior shutters
+      const shW = Math.min(0.44, winW * 0.34);
+      for (const side of [-1, 1]) {
+        const shutter = new THREE.Mesh(
+          createHandHewnTimberGeometry(shW, winH - 0.02, 0.08, { bevelScale: 0.16, seed: Math.round(wx + side * 9) }),
+          shutterWoodMat
+        );
+        shutter.position.set(side * (winW * 0.5 + shW * 0.54 + 0.06), 0, wallT * 0.5 + 0.09);
+        shutter.rotation.y = side * (0.1 + ((Math.abs(wx) + wy) % 3) * 0.05);
+        shutter.rotation.z = side * 0.015;
+        shutter.castShadow = !isIOSDevice();
+        winGroup.add(shutter);
+      }
+
+      if (addFlowerBox) {
+        const box = new THREE.Mesh(
+          createHandHewnTimberGeometry(winW + 0.24, 0.24, 0.32, { bevelScale: 0.15, seed: 404 }),
+          furnitureWoodMat
+        );
+        box.position.set(0, -winH * 0.5 - 0.22, wallT * 0.5 + 0.2);
+        winGroup.add(box);
+        const leaf = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 0), mossMat);
+        leaf.scale.set(winW * 1.95, 0.58, 0.78);
+        leaf.position.set(0, -winH * 0.5 - 0.08, wallT * 0.5 + 0.21);
+        winGroup.add(leaf);
+        for (let f = -1; f <= 1; f++) {
+          const bloom = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(0.075, 0),
+            new THREE.MeshStandardMaterial({
+              color: flowerColors[Math.abs(Math.round(wx + f + wy)) % flowerColors.length],
+              roughness: 0.65,
+            })
+          );
+          bloom.position.set(f * 0.34, -winH * 0.5 - 0.01, wallT * 0.5 + 0.24);
+          winGroup.add(bloom);
+        }
+      }
+    } else {
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.18, winH + 0.18, wallT + 0.12), timberMat);
+      const pane = new THREE.Mesh(new THREE.BoxGeometry(winW, winH, wallT + 0.18), windowGlassMat);
+      const mullionV = new THREE.Mesh(new THREE.BoxGeometry(0.075, winH, wallT + 0.2), timberMat);
+      const mullionH = new THREE.Mesh(new THREE.BoxGeometry(winW, 0.075, wallT + 0.2), timberMat);
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.34, 0.1, wallT + 0.32), stoneMat);
+      sill.position.y = -winH * 0.5 - 0.06;
+      pane.userData.skipArchPick = true;
+      pane.userData.noVertexWeathering = true;
+      winGroup.add(frame, pane, mullionV, mullionH, sill);
+    }
     root.add(winGroup);
   };
 
   // Ground Floor Windows
   const gWinY = floorY + 1.5;
-  addWindow(-frontSegCenter, gWinY, halfD, 0);
-  addWindow(frontSegCenter, gWinY, halfD, 0);
+  addWindow(-frontSegCenter, gWinY, halfD, 0, 1.44, 1.14, spec.buildingType !== 'butcher');
+  addWindow(frontSegCenter, gWinY, halfD, 0, 1.44, 1.14, spec.buildingType !== 'butcher');
   addWindow(-halfW, gWinY, -halfD * 0.32, Math.PI / 2);
   addWindow(-halfW, gWinY, halfD * 0.34, Math.PI / 2);
-  addWindow(halfW, gWinY, -halfD * 0.32, Math.PI / 2);
-  addWindow(halfW, gWinY, halfD * 0.34, Math.PI / 2);
-  addWindow(-halfW * 0.45, gWinY, -halfD, 0);
-  addWindow(halfW * 0.45, gWinY, -halfD, 0);
+  addWindow(halfW, gWinY, -halfD * 0.32, -Math.PI / 2);
+  addWindow(halfW, gWinY, halfD * 0.34, -Math.PI / 2);
+  addWindow(-halfW * 0.45, gWinY, -halfD, Math.PI);
+  addWindow(halfW * 0.45, gWinY, -halfD, Math.PI);
 
-  // Dedicated Second-Story Windows
+  // Dedicated Second-Story Windows mounted flush on the Overhanging Jetty Facades + Projecting Timber Oriel Bay!
   if (isTwoStory) {
     const uWinY = loftY + 1.45;
-    addWindow(-frontSegCenter, uWinY, halfD, 0);
-    addWindow(frontSegCenter, uWinY, halfD, 0);
+    addWindow(-frontSegCenter, uWinY, upperHalfD, 0);
+    addWindow(frontSegCenter, uWinY, upperHalfD, 0);
     if (halfW > 5.2) {
-      addWindow(0, uWinY, halfD, 0);
+      addWindow(0, uWinY, upperHalfD, 0);
     }
-    addWindow(-halfW, uWinY, -halfD * 0.32, Math.PI / 2);
-    addWindow(-halfW, uWinY, halfD * 0.34, Math.PI / 2);
-    addWindow(halfW, uWinY, -halfD * 0.32, Math.PI / 2);
-    addWindow(halfW, uWinY, halfD * 0.34, Math.PI / 2);
-    addWindow(-halfW * 0.45, uWinY, -halfD, 0);
-    addWindow(halfW * 0.45, uWinY, -halfD, 0);
+    addWindow(-upperHalfW, uWinY, -halfD * 0.32, Math.PI / 2);
+    addWindow(-upperHalfW, uWinY, halfD * 0.34, Math.PI / 2);
+    addWindow(upperHalfW, uWinY, -halfD * 0.32, -Math.PI / 2);
+    addWindow(upperHalfW, uWinY, halfD * 0.34, -Math.PI / 2);
+    addWindow(-halfW * 0.45, uWinY, -upperHalfD, Math.PI);
+    addWindow(halfW * 0.45, uWinY, -upperHalfD, Math.PI);
+
+    // Reference-Image Projecting Timber-Clad Upper Gallery / Oriel Bay with Mini Flared Clay-Shingle Pent Roof!
+    if (isOrganicVillage && !isTemple) {
+      const bayW = Math.min(halfW * 1.15, spec.buildingType === 'tavern' ? 5.6 : 4.2);
+      const bayH = 1.62;
+      const bayD = 0.88;
+      const bayY = loftY + 0.12;
+      const bayZ = upperHalfD + bayD * 0.48;
+
+      const bayGroup = new THREE.Group();
+      bayGroup.position.set(0, bayY, bayZ);
+
+      // Slatted vertical timber box body
+      const bayCore = new THREE.Mesh(
+        createHandHewnTimberGeometry(bayW, bayH, bayD, { bevelScale: 0.14, seed: 520 + entitySeed }),
+        furnitureWoodMat
+      );
+      bayCore.position.y = bayH * 0.5;
+      bayCore.castShadow = true;
+      bayCore.receiveShadow = true;
+      tagArchPart(bayCore, 'timberTrim', 'Overhanging Timber Gallery', 'trim', true);
+      bayGroup.add(bayCore);
+
+      // Heavy top & bottom gallery beams + rhythmic vertical beveled timber studs
+      for (const ry of [0.06, bayH - 0.08]) {
+        const rail = new THREE.Mesh(
+          createHandHewnTimberGeometry(bayW + 0.22, 0.18, bayD + 0.16, { curveAxis: 'x', bevelScale: 0.16, seed: 525 }),
+          timberMat
+        );
+        rail.position.y = ry;
+        bayGroup.add(rail);
+      }
+      const winCount = bayW > 4.6 ? 4 : 3;
+      const bayCellW = bayW / winCount;
+      for (let w = 0; w <= winCount; w++) {
+        const sx = -bayW * 0.5 + w * bayCellW;
+        const stud = new THREE.Mesh(
+          createHandHewnTimberGeometry(0.18, bayH + 0.1, 0.2, { curveAxis: 'y', bevelScale: 0.16, seed: 530 + w }),
+          timberMat
+        );
+        stud.position.set(sx, bayH * 0.5, bayD * 0.5 + 0.02);
+        bayGroup.add(stud);
+      }
+
+      // Row of small recessed leaded-diamond gallery windows with chunky sills
+      for (let w = 0; w < winCount; w++) {
+        const wx = -bayW * 0.5 + (w + 0.5) * bayCellW;
+        const smPane = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.62, 0.08), windowGlassMat);
+        smPane.position.set(wx, bayH * 0.56, bayD * 0.5 + 0.01);
+        smPane.userData.skipArchPick = true;
+        smPane.userData.noVertexWeathering = true;
+        bayGroup.add(smPane);
+        for (const ang of [Math.PI / 4, -Math.PI / 4]) {
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.64, 0.04), ironMat);
+          bar.position.set(wx, bayH * 0.56, bayD * 0.5 + 0.06);
+          bar.rotation.z = ang;
+          bar.userData.skipArchPick = true;
+          bayGroup.add(bar);
+        }
+        const smSill = new THREE.Mesh(
+          createHandHewnTimberGeometry(0.72, 0.12, 0.22, { bevelScale: 0.16, seed: 540 + w }),
+          timberMat
+        );
+        smSill.position.set(wx, bayH * 0.56 - 0.34, bayD * 0.5 + 0.09);
+        bayGroup.add(smSill);
+      }
+
+      // Chunky knee-braces supporting the projecting gallery bay underneath
+      const bayCorbelGeo = createCurvedCorbelGeometry(0.72, 0.76, 0.18);
+      for (const cx of [-bayW * 0.38, 0, bayW * 0.38]) {
+        const corbel = new THREE.Mesh(bayCorbelGeo, timberMat);
+        corbel.position.set(cx, 0.02, -bayD * 0.45);
+        corbel.rotation.y = -Math.PI / 2;
+        bayGroup.add(corbel);
+      }
+
+      // Cute mini flared clay-tile pent-roof skirt crowning the gallery bay!
+      const pentRoof = new THREE.Mesh(new THREE.BoxGeometry(bayW + 0.46, 0.16, bayD + 0.58), roofMat);
+      pentRoof.position.set(0, bayH + 0.26, 0.14);
+      pentRoof.rotation.x = 0.44;
+      pentRoof.castShadow = !isIOSDevice();
+      tagArchPart(pentRoof, 'roofMain', 'Gallery Pent Roof', 'roof', true);
+      bayGroup.add(pentRoof);
+
+      root.add(bayGroup);
+    }
   }
 
   // 3. Hinged Interactive Front Door (swings open when player presses E / Use)
@@ -1354,7 +2018,7 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   };
 
   // Helper to build a solid architectural second story with realistic staircase, safety mezzanine balustrade, and rich furnishings
-  const populateSecondStory = (bType: 'tavern' | 'blacksmith' | 'cottage' | 'stoneShrine' | 'scifiBuilding' | 'modernBuilding') => {
+  const populateSecondStory = (bType: WalkInBuildingSpec['buildingType']) => {
     // 1. Deck Coordinates & Dimensions
     const deckMinX = spec.secondStoryDeck ? spec.secondStoryDeck.minX / s : -halfW + 0.35;
     const deckMaxX = spec.secondStoryDeck ? spec.secondStoryDeck.maxX / s : halfW - 0.35;
@@ -1810,9 +2474,103 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     });
     root.userData.tavernPatrons = tavernPatrons;
     root.userData.bartenderNpc = bartender;
+    // Add a live Tavern Mandolin Bard by the hearth + Sweeper right outside the front step!
+    const bard = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_tavern_bard',
+      tunicColor: '#7E22CE',
+      hairColor: '#5C3A21',
+      hatColor: '#166534',
+    });
+    bard.root.position.set(-1.35, floorY, -halfD + 1.85);
+    bard.root.rotation.y = 0.35;
+    const mandolinGroup = new THREE.Group();
+    const mBody = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), new THREE.MeshStandardMaterial({ color: '#9A5B25', roughness: 0.55 }));
+    mBody.scale.set(0.95, 1.25, 0.45);
+    const mNeck = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.36, 0.04), timberMat);
+    mNeck.position.y = 0.28;
+    mandolinGroup.add(mBody, mNeck);
+    mandolinGroup.position.set(0.06, 0.96, 0.24);
+    mandolinGroup.rotation.set(0.18, 0.12, -0.52);
+    bard.torso.add(mandolinGroup);
+    root.add(bard.root);
+    root.userData.mandolinBard = {
+      torso: bard.torso,
+      head: bard.head,
+      armR: bard.armR,
+      armL: bard.armL,
+      customInst: bard.customInst,
+      phase: 0.7,
+    };
 
-    // D. Second Story: Architectural Solid Staircase, Mezzanine Balustrade & Rich Upper Inn Suites
+    // Someone sweeping the front stone entrance!
+    const sweeper = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_tavern_sweeper',
+      tunicColor: '#92400E',
+      hairColor: '#451A03',
+      apronColor: '#E7E5E4',
+    });
+    sweeper.root.position.set(doorHalfW + 0.95, 0, halfD + 1.15);
+    sweeper.root.rotation.y = -0.35;
+    const broomPivot = new THREE.Group();
+    broomPivot.position.set(0, 0.85, 0.22);
+    const broomShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.35, 6), timberMat);
+    broomShaft.rotation.x = 0.55;
+    broomShaft.position.set(0, -0.22, 0.18);
+    const broomHead = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.14), new THREE.MeshStandardMaterial({ color: '#D4A857', roughness: 0.92 }));
+    broomHead.position.set(0, -0.76, 0.55);
+    broomPivot.add(broomShaft, broomHead);
+    sweeper.torso.add(broomPivot);
+    root.add(sweeper.root);
+    root.userData.rakingVillager = {
+      torso: sweeper.torso,
+      armL: sweeper.armL,
+      armR: sweeper.armR,
+      rakePivot: broomPivot,
+      customInst: sweeper.customInst,
+    };
+
+    // D. Second Story: Architectural Solid Staircase, Mezzanine Balustrade & Upstairs Patrons Drinking!
     populateSecondStory('tavern');
+    const upTableX = 0.4;
+    const upTableZ = -halfD + 2.4;
+    const upTable = new THREE.Group();
+    upTable.position.set(upTableX, loftY + 0.08, upTableZ);
+    const upTop = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 1.05), furnitureWoodMat);
+    upTop.position.y = 0.74;
+    upTable.add(upTop);
+    for (const bx of [-0.4, 0.4]) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.072, 0.16, 8), goldMat);
+      m.position.set(bx, 0.87, 0.12);
+      upTable.add(m);
+    }
+    const upCandle = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.045, 0.16, 8), lanternGlowMat);
+    upCandle.position.set(0, 0.87, 0);
+    upTable.add(upCandle);
+    root.add(upTable);
+    for (const [ui, uSide] of [[-1, -0.78], [1, 0.78]] as const) {
+      const uPatron = buildMiniVillagerFigure({
+        profileKeyOrSeed: `rpg_upstairs_patron_${ui > 0 ? 1 : 2}`,
+        tunicColor: ui < 0 ? '#991B1B' : '#1E3A8A',
+        hairColor: ui < 0 ? '#3B2314' : '#B45309',
+        seated: true,
+      });
+      uPatron.root.position.set(upTableX + ui * 0.42, loftY + 0.08, upTableZ + uSide);
+      uPatron.root.rotation.y = uSide > 0 ? Math.PI : 0;
+      const uMug = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.07, 0.15, 8), goldMat);
+      if (uPatron.rightHandBone) {
+        uMug.position.set(0, -0.02, 0.055);
+        uPatron.rightHandBone.add(uMug);
+      } else {
+        uPatron.armR.add(uMug);
+      }
+      root.add(uPatron.root);
+      tavernPatrons.push({
+        head: uPatron.head,
+        armR: uPatron.armR,
+        phase: 3.1 + ui * 0.9,
+        customInst: uPatron.customInst,
+      });
+    }
   } else if (spec.buildingType === 'blacksmith') {
     // A. Roaring Red-Hot Coal Forge with Chimney Hood, Rising Flame & Glowing Coals
     const forgeHearth = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.25, 2.2), darkStoneMat);
@@ -1846,7 +2604,7 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     forgeFlame.position.set(-2.3, floorY + 1.66, -2.35);
     root.add(forgeHearth, forgeHood, redHotCoals, forgeFlame);
 
-    // B. Heavy Iron Anvil on Oak Stump beside the Forge
+    // B. Heavy Iron Anvil on Oak Stump beside the Forge with Bright Glowing Horseshoe on Top
     const anvilStump = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.52, 0.64, 10), timberMat);
     anvilStump.position.set(-0.2, floorY + 0.32, -0.75);
     const anvilBody = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.38, 0.42), ironMat);
@@ -1855,11 +2613,22 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     const anvilHorn = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.45, 6), ironMat);
     anvilHorn.rotation.z = -Math.PI / 2;
     anvilHorn.position.set(0.42, floorY + 0.85, -0.75);
-    const anvilHammer = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.14), ironMat);
-    anvilHammer.position.set(-0.18, floorY + 1.07, -0.75);
-    root.add(anvilStump, anvilBody, anvilHorn, anvilHammer);
+    const hotShoeMat = new THREE.MeshStandardMaterial({
+      color: '#FFB74D',
+      emissive: '#FF4500',
+      emissiveIntensity: 3.4,
+      roughness: 0.2,
+    });
+    const anvilHorseshoe = new THREE.Mesh(
+      new THREE.TorusGeometry(0.13, 0.03, 8, 16, Math.PI * 1.45),
+      hotShoeMat
+    );
+    anvilHorseshoe.rotation.x = Math.PI * 0.5;
+    anvilHorseshoe.rotation.z = -Math.PI * 0.22;
+    anvilHorseshoe.position.set(-0.18, floorY + 1.03, -0.75);
+    root.add(anvilStump, anvilBody, anvilHorn, anvilHorseshoe);
 
-    // C. Animated Blacksmith Standing at the Roaring Forge Holding Long Tongs with a Glowing Horseshoe in the Fire!
+    // C. Animated Blacksmith Standing beside Anvil Hammering the Glowing Horseshoe (with Anvil Spark Bursts + Furnace Sparks!)
     const smith = buildMiniVillagerFigure({
       profileKeyOrSeed: 'rpg_blacksmith',
       tunicColor: '#44403C',
@@ -1867,69 +2636,57 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
       skinColor: '#E0AC8B',
       apronColor: '#5C3419',
     });
-    // Remove auto-attached prop on rightHand if any so our articulated forge tongs align cleanly in the coals
-    const autoProp = smith.rightHandBone?.getObjectByName('HumanoidHeldProp_tongsHorseshoe');
-    if (autoProp) autoProp.parent?.remove(autoProp);
+    smith.root.position.set(-0.32, floorY, -1.55);
+    smith.root.rotation.y = Math.atan2(-0.18 - -0.32, -0.75 - -1.55); // faces directly toward the anvil top!
 
-    smith.root.position.set(-1.55, floorY, -1.35);
-    smith.root.rotation.y = Math.atan2(-2.3 - -1.55, -2.35 - -1.35); // faces directly toward the forge coal bed
-
-    const tongsGroup = new THREE.Group();
-    const tShaft1 = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.015, 0.88, 6), ironMat);
-    tShaft1.rotation.x = Math.PI * 0.48;
-    tShaft1.position.set(-0.015, -0.02, 0.42);
-    const tShaft2 = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.015, 0.88, 6), ironMat);
-    tShaft2.rotation.x = Math.PI * 0.48;
-    tShaft2.position.set(0.015, -0.02, 0.42);
-    const hotShoeMat = new THREE.MeshStandardMaterial({
-      color: '#FF9800',
-      emissive: '#FF3D00',
-      emissiveIntensity: 3.1,
-      roughness: 0.22,
-    });
-    const hotHorseshoe = new THREE.Mesh(
-      new THREE.TorusGeometry(0.11, 0.026, 8, 16, Math.PI * 1.45),
-      hotShoeMat
-    );
-    hotHorseshoe.rotation.x = Math.PI * 0.5;
-    hotHorseshoe.rotation.z = -Math.PI * 0.22;
-    hotHorseshoe.position.set(0, -0.04, 0.90);
-    tongsGroup.add(tShaft1, tShaft2, hotHorseshoe);
-
+    const hammerGroup = new THREE.Group();
+    const hHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.44, 6), timberMat);
+    hHandle.rotation.x = Math.PI * 0.42;
+    hHandle.position.set(0, -0.02, 0.22);
+    const hHead = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.22), ironMat);
+    hHead.position.set(0, 0.04, 0.42);
+    hammerGroup.add(hHandle, hHead);
     if (smith.rightHandBone) {
-      tongsGroup.position.set(0, -0.02, 0.02);
-      smith.rightHandBone.add(tongsGroup);
+      hammerGroup.position.set(0, -0.02, 0.02);
+      smith.rightHandBone.add(hammerGroup);
     } else {
-      tongsGroup.position.set(0, -0.4, 0.12);
-      smith.armR.add(tongsGroup);
+      hammerGroup.position.set(0, -0.4, 0.12);
+      smith.armR.add(hammerGroup);
     }
     root.add(smith.root);
 
-    // Glowing Embers Rising from the Forge Coals around the Horseshoe
+    // Rising Sparks from BOTH the roaring coal forge and the glowing horseshoe on the anvil!
     const sparksGroup = new THREE.Group();
-    sparksGroup.position.set(-2.3, floorY + 1.38, -2.35);
+    sparksGroup.position.set(-0.18, floorY + 1.08, -0.75);
     const sparkMat = new THREE.MeshBasicMaterial({ color: '#FDE047' });
     const sparkDirections: [number, number, number][] = [];
-    for (let sp = 0; sp < 14; sp++) {
-      const ang = (sp / 14) * Math.PI * 2;
-      const spMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.042, 0), sparkMat);
+    for (let sp = 0; sp < 16; sp++) {
+      const ang = (sp / 16) * Math.PI * 2;
+      const spMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.044, 0), sparkMat);
       sparksGroup.add(spMesh);
       sparkDirections.push([
-        Math.cos(ang) * (0.22 + (sp % 3) * 0.12),
-        0.75 + (sp % 4) * 0.28,
-        Math.sin(ang) * (0.22 + ((sp + 1) % 3) * 0.12),
+        Math.cos(ang) * (0.35 + (sp % 3) * 0.14),
+        0.55 + (sp % 4) * 0.22,
+        Math.sin(ang) * (0.35 + ((sp + 1) % 3) * 0.14),
       ]);
     }
-    root.add(sparksGroup);
+    const forgeSparksGroup = new THREE.Group();
+    forgeSparksGroup.position.set(-2.3, floorY + 1.4, -2.35);
+    for (let sp = 0; sp < 10; sp++) {
+      const spMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.038, 0), sparkMat);
+      forgeSparksGroup.add(spMesh);
+    }
+    root.add(sparksGroup, forgeSparksGroup);
 
     root.userData.blacksmithHammerer = {
       armR: smith.armR,
       torso: smith.torso,
       head: smith.head,
       customInst: smith.customInst,
-      hotBlade: hotHorseshoe,
+      hotBlade: anvilHorseshoe,
       forgeFlame,
       sparksGroup,
+      forgeSparksGroup,
       sparkDirections,
     };
 
@@ -1940,13 +2697,249 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     weaponRack.position.set(2.8, floorY + 0.78, -halfD + 0.55);
     root.add(quenchBarrel, weaponRack);
     addTableWithBenches(2.9, 1.4, 2.2, 1.0, true);
+  } else if (spec.buildingType === 'apothecary') {
+    // Creepy Old Lady Alchemist, Bubbling Cauldron, Bunsen Burner & Potion/Herb/Spell Shelves
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.02, 0.92), timberMat);
+    counter.position.set(-0.8, floorY + 0.51, -2.3);
+    counter.castShadow = true;
+    root.add(counter);
+
+    // Tall apothecary shelves filled with colorful glowing potions, herb bundles & spell scrolls
+    const shelf = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.35, 0.48), furnitureWoodMat);
+    shelf.position.set(-1.0, floorY + 1.2, -halfD + 0.48);
+    root.add(shelf);
+    const pColors = ['#10B981', '#EC4899', '#8B5CF6', '#38BDF8', '#F59E0B'];
+    for (let sh = 0; sh < 3; sh++) {
+      for (let b = 0; b < 6; b++) {
+        const col = pColors[(sh * 2 + b) % pColors.length];
+        const pMat = new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.8, roughness: 0.2 });
+        const vial = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.22, 8), pMat);
+        vial.position.set(-2.6 + b * 0.62, floorY + 0.65 + sh * 0.62, -halfD + 0.62);
+        root.add(vial);
+      }
+    }
+    // Spell scroll + glowing crystal + Brass Bunsen-style Burner heating a glass flask on the counter
+    const scroll = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.44, 8), new THREE.MeshStandardMaterial({ color: '#FEF3C7', roughness: 0.8 }));
+    scroll.rotation.z = Math.PI * 0.5;
+    scroll.position.set(-1.7, floorY + 1.08, -2.2);
+    const burnerBase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.08, 10), ironMat);
+    burnerBase.position.set(0.25, floorY + 1.06, -2.25);
+    const burnerTube = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.24, 8), goldMat);
+    burnerTube.position.set(0.25, floorY + 1.2, -2.25);
+    const burnerFlame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.045, 0.14, 8),
+      new THREE.MeshStandardMaterial({ color: '#38BDF8', emissive: '#0EA5E9', emissiveIntensity: 2.6, transparent: true, opacity: 0.88 })
+    );
+    burnerFlame.position.set(0.25, floorY + 1.38, -2.25);
+    const retortFlask = new THREE.Mesh(
+      new THREE.SphereGeometry(0.13, 10, 10),
+      new THREE.MeshStandardMaterial({ color: '#A855F7', emissive: '#9333EA', emissiveIntensity: 1.2, transparent: true, opacity: 0.78 })
+    );
+    retortFlask.position.set(0.25, floorY + 1.54, -2.25);
+    root.add(scroll, burnerBase, burnerTube, burnerFlame, retortFlask);
+
+    // Bubbling Cast-Iron Cauldron over embers
+    const cauldron = new THREE.Mesh(new THREE.SphereGeometry(0.56, 12, 10), ironMat);
+    cauldron.scale.set(1.0, 0.85, 1.0);
+    cauldron.position.set(1.8, floorY + 0.52, -1.6);
+    const brewSurface = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.45, 0.45, 0.06, 12),
+      new THREE.MeshStandardMaterial({ color: '#34D399', emissive: '#10B981', emissiveIntensity: 1.6 })
+    );
+    brewSurface.position.set(1.8, floorY + 0.86, -1.6);
+    root.add(cauldron, brewSurface);
+
+    // Creepy Old Lady Alchemist stirring the cauldron
+    const oldWitch = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_apothecary_oldlady',
+      tunicColor: '#3B0764',
+      hairColor: '#CBD5E1',
+      apronColor: '#1E293B',
+      hatColor: '#1E1B4B',
+    });
+    oldWitch.root.position.set(0.95, floorY, -1.65);
+    oldWitch.root.rotation.y = Math.PI * 0.5;
+    const ladle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.95, 6), timberMat);
+    ladle.rotation.x = Math.PI * 0.36;
+    ladle.position.set(0, -0.1, 0.42);
+    if (oldWitch.rightHandBone) {
+      oldWitch.rightHandBone.add(ladle);
+    } else {
+      oldWitch.armR.add(ladle);
+    }
+    root.add(oldWitch.root);
+    root.userData.potionBrewerNpc = {
+      torso: oldWitch.torso,
+      head: oldWitch.head,
+      armR: oldWitch.armR,
+      customInst: oldWitch.customInst,
+      burnerFlame,
+      brewSurface,
+    };
+    populateSecondStory('apothecary');
+  } else if (spec.buildingType === 'bakery') {
+    // Glowing Brick Bakehouse Oven + Baker pulling fresh Bread Loaf out + Baskets & Shelves of Baked Goods
+    const ovenBody = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.2, 2.0), stoneMat);
+    ovenBody.position.set(-2.4, floorY + 1.1, -3.2);
+    ovenBody.castShadow = true;
+    const ovenFire = new THREE.Mesh(
+      new THREE.SphereGeometry(0.48, 8, 8),
+      new THREE.MeshStandardMaterial({ color: '#FB923C', emissive: '#EA580C', emissiveIntensity: 2.3 })
+    );
+    ovenFire.position.set(-2.4, floorY + 0.95, -2.25);
+    root.add(ovenBody, ovenFire);
+
+    // Counter & Shelves brimming with Golden Loaves, Pastries & Woven Baskets
+    const bakeCounter = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.98, 0.95), furnitureWoodMat);
+    bakeCounter.position.set(1.6, floorY + 0.49, -1.5);
+    root.add(bakeCounter);
+    const breadMat = new THREE.MeshStandardMaterial({ color: '#D97706', roughness: 0.72 });
+    const pastryMat = new THREE.MeshStandardMaterial({ color: '#FBBF24', roughness: 0.65 });
+    for (let i = 0; i < 6; i++) {
+      const loaf = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), i % 2 === 0 ? breadMat : pastryMat);
+      loaf.scale.set(1.35, 0.72, 0.85);
+      loaf.position.set(0.35 + i * 0.5, floorY + 1.06, -1.45);
+      root.add(loaf);
+    }
+    // Back bread rack + front wicker bread baskets
+    const rack = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.0, 0.44), timberMat);
+    rack.position.set(1.8, floorY + 1.0, -halfD + 0.46);
+    root.add(rack);
+    for (let sh = 0; sh < 3; sh++) {
+      for (let b = 0; b < 4; b++) {
+        const bLoaf = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6), breadMat);
+        bLoaf.scale.set(1.4, 0.7, 0.85);
+        bLoaf.position.set(0.7 + b * 0.72, floorY + 0.52 + sh * 0.58, -halfD + 0.58);
+        root.add(bLoaf);
+      }
+    }
+
+    // Baker NPC pulling fresh bread loaf from the oven on a long wooden baker's peel!
+    const baker = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_baker',
+      tunicColor: '#F5F5F4',
+      hairColor: '#78350F',
+      apronColor: '#E7E5E4',
+    });
+    baker.root.position.set(-2.2, floorY, -0.7);
+    baker.root.rotation.y = Math.PI; // faces the glowing brick oven
+    const peelGroup = new THREE.Group();
+    const peelPole = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.025, 1.35, 6), timberMat);
+    peelPole.rotation.x = Math.PI * 0.48;
+    peelPole.position.set(0, -0.02, 0.55);
+    const peelBlade = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.03, 0.42), furnitureWoodMat);
+    peelBlade.position.set(0, -0.04, 1.24);
+    const hotLoaf = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6), breadMat);
+    hotLoaf.scale.set(1.3, 0.72, 0.9);
+    hotLoaf.position.set(0, 0.05, 1.24);
+    peelGroup.add(peelPole, peelBlade, hotLoaf);
+    if (baker.rightHandBone) {
+      baker.rightHandBone.add(peelGroup);
+    } else {
+      baker.armR.add(peelGroup);
+    }
+    root.add(baker.root);
+    root.userData.bakerNpc = {
+      torso: baker.torso,
+      head: baker.head,
+      armR: baker.armR,
+      peelGroup,
+      customInst: baker.customInst,
+    };
+    populateSecondStory('bakery');
+  } else if (spec.buildingType === 'butcher') {
+    // Butcher counter, cleaver chopping block, aproned butcher & HANGING SAUSAGES right inside the front window!
+    const butcherCounter = new THREE.Mesh(new THREE.BoxGeometry(3.7, 1.0, 0.95), furnitureWoodMat);
+    butcherCounter.position.set(-1.2, floorY + 0.5, -2.1);
+    root.add(butcherCounter);
+    const blockStump = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.5, 0.84, 10), timberMat);
+    blockStump.position.set(1.8, floorY + 0.42, -1.2);
+    const cleaver = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.03), ironMat);
+    cleaver.position.set(1.8, floorY + 0.9, -1.2);
+    cleaver.rotation.z = 0.25;
+    root.add(blockStump, cleaver);
+
+    // Front Window Sausage Display Rack hanging unmistakably inside front-left & front-right windows
+    const sausageMat = new THREE.MeshStandardMaterial({ color: '#B44332', roughness: 0.45 });
+    const hamMat = new THREE.MeshStandardMaterial({ color: '#C2594A', roughness: 0.55 });
+    for (const wx of [-frontSegCenter, frontSegCenter]) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.35, 6), ironMat);
+      bar.rotation.z = Math.PI * 0.5;
+      bar.position.set(wx, floorY + 2.02, halfD - 0.34);
+      root.add(bar);
+      for (let sIdx = -2; sIdx <= 2; sIdx++) {
+        const link = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.24, 5, 8), sIdx === 0 ? hamMat : sausageMat);
+        link.position.set(wx + sIdx * 0.22, floorY + 1.72, halfD - 0.34);
+        link.rotation.z = Math.sin(sIdx) * 0.12;
+        root.add(link);
+      }
+    }
+
+    const butcherNpc = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_butcher',
+      tunicColor: '#F5F5F4',
+      hairColor: '#451A03',
+      apronColor: '#991B1B',
+    });
+    butcherNpc.root.position.set(-1.1, floorY, -3.15);
+    root.add(butcherNpc.root);
+    root.userData.bartenderNpc = butcherNpc;
+    populateSecondStory('butcher');
+  } else if (spec.buildingType === 'greengrocer') {
+    // Overflowing Indoor & Outdoor Produce Stalls + Browsing Village Shoppers!
+    const stall = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.94, 0.98), furnitureWoodMat);
+    stall.position.set(0.6, floorY + 0.47, -2.1);
+    root.add(stall);
+    const appleMat = new THREE.MeshStandardMaterial({ color: '#DC2626', roughness: 0.45 });
+    const cabbageMat = new THREE.MeshStandardMaterial({ color: '#4ADE80', roughness: 0.65 });
+    const pumpkinMat = new THREE.MeshStandardMaterial({ color: '#EA580C', roughness: 0.55 });
+    const addCrate = (cx: number, cy: number, cz: number, mat: THREE.Material) => {
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.28, 0.56), timberMat);
+      crate.position.set(cx, cy + 0.14, cz);
+      root.add(crate);
+      for (let g = 0; g < 3; g++) {
+        const item = new THREE.Mesh(new THREE.DodecahedronGeometry(0.11, 0), mat);
+        item.position.set(cx - 0.18 + g * 0.18, cy + 0.32, cz);
+        root.add(item);
+      }
+    };
+    addCrate(-0.5, floorY + 0.94, -2.1, appleMat);
+    addCrate(0.55, floorY + 0.94, -2.1, cabbageMat);
+    addCrate(1.6, floorY + 0.94, -2.1, pumpkinMat);
+    // Outdoor front porch display crates right beneath the front windows
+    addCrate(-frontSegCenter, 0.08, halfD + 0.85, appleMat);
+    addCrate(frontSegCenter, 0.08, halfD + 0.85, pumpkinMat);
+
+    const grocerNpc = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_greengrocer',
+      tunicColor: '#15803D',
+      hairColor: '#5C3A21',
+      apronColor: '#FDE68A',
+    });
+    grocerNpc.root.position.set(0.6, floorY, -3.2);
+    root.add(grocerNpc.root);
+    root.userData.bartenderNpc = grocerNpc;
+
+    // Customer outdoors inspecting the fresh produce crates!
+    const shopper = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_grocer_shopper',
+      tunicColor: '#B45309',
+      hairColor: '#3B2314',
+      apronColor: '#FEF3C7',
+    });
+    shopper.root.position.set(-frontSegCenter, 0, halfD + 1.85);
+    shopper.root.rotation.y = Math.PI;
+    root.add(shopper.root);
+    root.userData.tavernPatrons = [
+      { head: shopper.head, armR: shopper.armR, phase: 1.4, customInst: shopper.customInst },
+    ];
+    populateSecondStory('greengrocer');
   } else {
     // Cottage, Stone Temple, Sci-Fi Outpost, or Modern Lodge Interior Furnishings
     addTableWithBenches(-2.1, -0.6, 2.2, 1.05, true);
     addTableWithBenches(2.2, 1.2, 2.0, 0.95, true);
 
     if (isTemple) {
-      // Glowing Rune Altar in back center
       const altar = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.35, 0.92, 8), stoneMat);
       altar.position.set(0, floorY + 0.46, -2.4);
       const crystal = new THREE.Mesh(
@@ -1962,7 +2955,6 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
       }
 
       if (isScifi) {
-        // Holographic Command Projector Table
         const holoBase = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.35, 0.85, 12), stoneMat);
         holoBase.position.set(0, floorY + 0.42, -1.8);
         const holoGlobe = new THREE.Mesh(
@@ -1978,69 +2970,128 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
         holoGlobe.userData.floatSpin = true;
         root.add(holoBase, holoGlobe);
       } else {
-        // Cozy Fireplace for Cottage / Modern Lodge
+        // Lit Autumn Fireplace for Cozy Cottage
         const hearth = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.2, 1.05), stoneMat);
         hearth.position.set(0, floorY + 1.1, -halfD + 0.62);
-        const embers = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), lanternGlowMat);
-        embers.position.set(0, floorY + 0.38, -halfD + 0.96);
+        const embers = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.36, 0),
+          new THREE.MeshStandardMaterial({ color: '#FF6D00', emissive: '#FF3D00', emissiveIntensity: 2.1 })
+        );
+        embers.position.set(0, floorY + 0.42, -halfD + 0.96);
         root.add(hearth, embers);
       }
     }
   }
 
-  // 6. Pitched Intact Roof Group (kept visible in 'close' interior camera with dormers & stone chimney)
-  const cutawayRoofGroup = new THREE.Group();
-  const roofPeakH = spec.buildingType === 'tavern' ? 3.2 : 2.6;
-  const roofCone = new THREE.Mesh(
-    new THREE.ConeGeometry(Math.max(halfW, halfD) * 1.46, roofPeakH, 4, 4),
-    roofMat
-  );
-  roofCone.position.y = floorY + wallH + roofPeakH * 0.48;
-  roofCone.rotation.y = Math.PI / 4;
-  roofCone.scale.set((halfW + 0.55) / Math.max(halfW, halfD), 1, (halfD + 0.55) / Math.max(halfW, halfD));
-  roofCone.castShadow = true;
-  tagArchPart(roofCone, 'roofMain', 'Pitched Roof', 'roof', true);
-  cutawayRoofGroup.add(roofCone);
+  // 6. Storybook Swept Flared-Skirt Roof (sits proudly atop overhanging upper story!)
+  const cutawayRoofGroup = isOrganicVillage && !isTemple
+    ? createStorybookSweptRoofGroup({
+        halfW: upperHalfW,
+        halfD: upperHalfD,
+        peakH: spec.buildingType === 'tavern' ? 3.95 : 3.35,
+        floorY,
+        wallH,
+        roofMat,
+        timberMat,
+        wallMat,
+        stoneMat,
+        darkStoneMat,
+        windowGlassMat,
+        buildingType: spec.buildingType,
+        entitySeed,
+        tagArchPart,
+      })
+    : (() => {
+        const g = new THREE.Group();
+        const roofPeakH = spec.buildingType === 'tavern' ? 3.2 : 2.6;
+        const roofCone = new THREE.Mesh(
+          new THREE.ConeGeometry(Math.max(halfW, halfD) * 1.46, roofPeakH, 4, 4),
+          roofMat
+        );
+        roofCone.position.y = floorY + wallH + roofPeakH * 0.48;
+        roofCone.rotation.y = Math.PI / 4;
+        roofCone.scale.set((halfW + 0.55) / Math.max(halfW, halfD), 1, (halfD + 0.55) / Math.max(halfW, halfD));
+        roofCone.castShadow = true;
+        tagArchPart(roofCone, 'roofMain', 'Pitched Roof', 'roof', true);
+        g.add(roofCone);
+        return g;
+      })();
 
-  // Pitched Dormer Windows along front roof slope for classic fantasy village silhouette
-  if (!isScifi && !isModern && !isTemple) {
-    const dormerOffsets = spec.buildingType === 'tavern' ? [-2.2, 2.2] : [0];
-    for (const dx of dormerOffsets) {
-      const dBox = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.95, 1.3, 3, 3, 3), wallMat);
-      dBox.position.set(dx, floorY + wallH + 0.68, halfD * 0.62);
-      dBox.castShadow = true;
-      tagArchPart(dBox, 'dormerWalls', 'Dormer Walls', 'wall', true);
-      const dRoof = new THREE.Mesh(new THREE.ConeGeometry(0.95, 0.68, 4, 2), roofMat);
-      dRoof.rotation.y = Math.PI / 4;
-      dRoof.position.set(dx, floorY + wallH + 1.44, halfD * 0.62);
-      tagArchPart(dRoof, 'dormerRoofs', 'Dormer Roofs', 'roof', true);
-      const dPane = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.55, 0.1), windowGlassMat);
-      dPane.position.set(dx, floorY + wallH + 0.72, halfD * 0.62 + 0.64);
-      dPane.userData.skipArchPick = true;
-      dPane.userData.noVertexWeathering = true;
-      cutawayRoofGroup.add(dBox, dRoof, dPane);
-    }
+  // Hand-carved hanging trade sign on chunky beveled timber bracket (mounted off to one side of front overhang!)
+  const signBoard = isOrganicVillage
+    ? createHandCarvedSignboardMesh(
+        spec.buildingType,
+        floorY,
+        wallH,
+        upperHalfD + 0.14,
+        timberMat,
+        ironMat,
+        goldMat,
+        tagArchPart,
+        entitySeed
+      )
+    : (() => {
+        const sb = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.58, 0.14, 4, 2, 1), goldMat);
+        sb.position.set(0, floorY + wallH - 0.15, halfD + 0.32);
+        tagArchPart(sb, 'signBoard', 'Hanging Signboard', 'sign', true);
+        return sb;
+      })();
+  if (isOrganicVillage) {
+    // Offset sign slightly to the front-right corner so it frames the street view without blocking center bay!
+    signBoard.position.x = (entitySeed % 2 === 0 ? 1 : -1) * Math.max(doorHalfW + 0.85, upperHalfW * 0.62);
+  }
+  root.add(signBoard, cutawayRoofGroup);
+
+  // 7. Environmental Storytelling Perimeter Life (real 3D climbing ivy, eave drapes, mossy boulders,
+  // leaning ladders, stacked barrels, apple handcarts, and swaying laundry clotheslines!)
+  let swayHandles: StorybookClothSwayHandle[] = [];
+  if (isOrganicVillage && !isTemple) {
+    swayHandles = attachStorybookPerimeterLife({
+      root,
+      halfW,
+      halfD,
+      doorHalfW,
+      floorY,
+      loftY,
+      wallH,
+      isTwoStory,
+      jettyOut,
+      buildingType: spec.buildingType,
+      seed: entitySeed,
+      timberMat,
+      woodMat: furnitureWoodMat,
+      ironMat,
+      stoneMat,
+      mossMat,
+    });
   }
 
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.5, 1.05, 3, 5, 3), stoneMat);
-  chimney.position.set(-halfW * 0.52, floorY + wallH + 1.5, -halfD * 0.52);
-  chimney.castShadow = true;
-  tagArchPart(chimney, 'chimney', 'Stone Chimney', 'stone', true);
-  const chimneyCap = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.16, 1.25, 2, 1, 2), darkStoneMat);
-  chimneyCap.position.set(-halfW * 0.52, floorY + wallH + 2.78, -halfD * 0.52);
-  tagArchPart(chimneyCap, 'chimney', 'Stone Chimney', 'stone', true);
-  cutawayRoofGroup.add(chimney, chimneyCap);
-
-  // Hanging Building Signboard above Front Entrance
-  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.58, 0.14, 4, 2, 1), goldMat);
-  signBoard.position.set(0, floorY + wallH - 0.15, halfD + 0.32);
-  tagArchPart(signBoard, 'signBoard', 'Hanging Signboard', 'sign', true);
-  root.add(signBoard, cutawayRoofGroup);
+  // Safety guarantee: populate white vertex colors on any un-colored mesh whose material uses vertexColors: true
+  root.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh || !m.geometry || !m.material) return;
+    const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+    if ((mat as THREE.MeshStandardMaterial).vertexColors && !m.geometry.getAttribute('color')) {
+      const count = m.geometry.getAttribute('position')?.count ?? 0;
+      if (count > 0) {
+        const white = new Float32Array(count * 3);
+        white.fill(1.0);
+        m.geometry.setAttribute('color', new THREE.BufferAttribute(white, 3));
+      }
+    }
+  });
 
   root.userData.walkInBuilding = true;
   root.userData.walkInSpec = spec;
   root.userData.cutawayRoofGroup = cutawayRoofGroup;
   root.userData.frontDoorPivot = frontDoorPivot;
+  root.userData.chimneyTopLocalPos = new THREE.Vector3(-upperHalfW * 0.48, floorY + wallH + 3.65, -upperHalfD * 0.44);
+  if (cutawayRoofGroup.userData.chimneySmokePuffs) {
+    root.userData.chimneySmokePuffs = cutawayRoofGroup.userData.chimneySmokePuffs;
+  }
+  if (swayHandles.length > 0) {
+    root.userData.swayingClothItems = swayHandles;
+  }
   return root;
 }
 
@@ -2051,7 +3102,7 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
   const dt = THREE.MathUtils.clamp(elapsed - prevElapsed, 0.001, 0.05);
   ud._prevRpgElapsed = elapsed;
 
-  // 1. Blacksmith tending a glowing red-hot horseshoe in the coal forge with long tongs & rising embers
+  // 1. Blacksmith hammering a glowing red-hot horseshoe on the anvil with rising anvil & forge embers
   if (ud.blacksmithHammerer) {
     const bh = ud.blacksmithHammerer as {
       armR: THREE.Group;
@@ -2061,18 +3112,28 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
       hotBlade: THREE.Mesh;
       forgeFlame?: THREE.Mesh;
       sparksGroup: THREE.Group;
+      forgeSparksGroup?: THREE.Group;
       sparkDirections: [number, number, number][];
     };
-    const cyclePeriod = 2.4;
-    const phase = (elapsed % cyclePeriod) / cyclePeriod;
-    const sway = Math.sin(elapsed * 2.1);
+    const strikePeriod = 1.15;
+    const phase = (elapsed % strikePeriod) / strikePeriod;
+    // Lift high on 0..0.55, snap strike down onto anvil on 0.55..0.72, recoil bounce 0.72..1.0
+    const strikeCurve =
+      phase < 0.55
+        ? -Math.sin((phase / 0.55) * Math.PI * 0.5) * 0.95
+        : phase < 0.72
+          ? -0.95 + ((phase - 0.55) / 0.17) * 1.18
+          : 0.23 - ((phase - 0.72) / 0.28) * 0.23;
+    const hitFlash = phase >= 0.68 && phase <= 0.95 ? 1 - (phase - 0.68) / 0.27 : 0.15;
+
     if (bh.customInst) {
       bh.customInst.setAction('tinker', 0.12);
-      bh.customInst.setHeadLookTarget(sway * 0.14, -0.14, 0.85);
-      bh.customInst.update(dt, 0.9);
+      bh.customInst.setHeadLookTarget(0.06 * Math.sin(elapsed * 2.5), -0.22, 0.85);
+      bh.customInst.update(dt, 1.35);
     } else {
-      bh.armR.rotation.x = -0.78 + sway * 0.08;
-      bh.torso.rotation.x = 0.08 + sway * 0.03;
+      bh.armR.rotation.x = -0.7 + strikeCurve;
+      bh.torso.rotation.x = 0.12 + Math.max(0, strikeCurve) * 0.14;
+      bh.head.rotation.x = 0.18;
     }
 
     if (bh.forgeFlame) {
@@ -2088,23 +3149,32 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
     for (let i = 0; i < children.length; i++) {
       const sp = children[i];
       const dir = bh.sparkDirections[i] ?? [0.2, 0.8, 0.2];
-      const emberT = ((phase + i / children.length) % 1);
+      const emberT = phase >= 0.68 ? (phase - 0.68) / 0.32 : (phase + i / children.length) % 1;
       sp.position.set(
-        dir[0] * emberT + Math.sin(elapsed * 3.5 + i) * 0.08,
-        dir[1] * emberT * 1.15,
-        dir[2] * emberT + Math.cos(elapsed * 3.2 + i) * 0.08
+        dir[0] * emberT + Math.sin(elapsed * 4.5 + i) * 0.05,
+        dir[1] * emberT * 0.95,
+        dir[2] * emberT + Math.cos(elapsed * 4.2 + i) * 0.05
       );
-      const sc = Math.max(0.08, 1.15 - emberT * 0.9);
-      sp.scale.setScalar(sc);
+      sp.scale.setScalar(Math.max(0.06, (0.9 + hitFlash * 0.75) * (1.15 - emberT * 0.95)));
+    }
+    if (bh.forgeSparksGroup) {
+      const fChildren = bh.forgeSparksGroup.children;
+      for (let i = 0; i < fChildren.length; i++) {
+        const sp = fChildren[i];
+        const dir = bh.sparkDirections[i % bh.sparkDirections.length] ?? [0.15, 0.9, 0.15];
+        const ft = (elapsed * 0.6 + i / fChildren.length) % 1;
+        sp.position.set(dir[0] * ft * 0.6, dir[1] * ft * 1.25, dir[2] * ft * 0.6);
+        sp.scale.setScalar(Math.max(0.08, 1.1 - ft * 0.9));
+      }
     }
 
     const mat = bh.hotBlade.material as THREE.MeshStandardMaterial;
     if (mat && 'emissiveIntensity' in mat) {
-      mat.emissiveIntensity = 2.8 + Math.sin(elapsed * 6.5) * 0.5;
+      mat.emissiveIntensity = 3.0 + hitFlash * 1.6 + Math.sin(elapsed * 6.5) * 0.4;
     }
   }
 
-  // 2. Tavern seated patrons chatting & toasting mugs + Bartender behind the bar
+  // 2. Tavern seated patrons chatting & toasting mugs + Bartender wiping bar + Mandolin Bard
   if (ud.tavernPatrons) {
     const patrons = ud.tavernPatrons as {
       head: THREE.Group;
@@ -2138,19 +3208,90 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
       armR: THREE.Group;
       customInst?: CustomModelInstance;
     };
-    bt.root.rotation.y = Math.sin(elapsed * 0.9) * 0.35;
+    bt.root.rotation.y = Math.sin(elapsed * 0.9) * 0.32;
     if (bt.customInst) {
-      bt.customInst.setAction('idle', 0.12);
-      bt.customInst.setHeadLookTarget(Math.cos(elapsed * 1.5) * 0.28, 0, 0.72);
-      bt.customInst.setWaveOverlay(Math.sin(elapsed * 0.9) > 0.42);
-      bt.customInst.update(dt, 1);
+      bt.customInst.setAction('tinker', 0.12);
+      bt.customInst.setHeadLookTarget(Math.cos(elapsed * 1.5) * 0.28, -0.08, 0.72);
+      bt.customInst.setWaveOverlay(Math.sin(elapsed * 0.9) > 0.55);
+      bt.customInst.update(dt, 0.85);
     } else {
       bt.head.rotation.y = Math.cos(elapsed * 1.5) * 0.25;
-      bt.armR.rotation.z = Math.sin(elapsed * 4.5) * 0.22;
+      bt.armR.rotation.z = Math.sin(elapsed * 4.5) * 0.24;
+    }
+  }
+  if (ud.mandolinBard) {
+    const mb = ud.mandolinBard as {
+      torso: THREE.Group;
+      head: THREE.Group;
+      armR: THREE.Group;
+      armL?: THREE.Group;
+      customInst?: CustomModelInstance;
+      phase: number;
+    };
+    const strum = Math.sin(elapsed * 8.2 + mb.phase);
+    const sway = Math.sin(elapsed * 2.4 + mb.phase);
+    if (mb.customInst) {
+      mb.customInst.setAction('idle', 0.12);
+      mb.customInst.setHeadLookTarget(sway * 0.24, Math.sin(elapsed * 3.8) * 0.12, 0.75);
+      mb.customInst.setWaveOverlay(true);
+      mb.customInst.update(dt, 1.15);
+    } else {
+      mb.torso.rotation.z = sway * 0.06;
+      mb.head.rotation.y = sway * 0.22;
+      mb.armR.rotation.x = -0.92 + strum * 0.22;
+      if (mb.armL) mb.armL.rotation.x = -0.78;
     }
   }
 
-  // 3. Villager raking their yard
+  // 2b. Apothecary Old Lady Potion Brewer + Cauldron & Bunsen Burner
+  if (ud.potionBrewerNpc) {
+    const pb = ud.potionBrewerNpc as {
+      torso: THREE.Group;
+      head: THREE.Group;
+      armR: THREE.Group;
+      customInst?: CustomModelInstance;
+      burnerFlame: THREE.Mesh;
+      brewSurface: THREE.Mesh;
+    };
+    const stir = Math.sin(elapsed * 2.9);
+    if (pb.customInst) {
+      pb.customInst.setAction('tinker', 0.12);
+      pb.customInst.setHeadLookTarget(stir * 0.18, -0.22, 0.7);
+      pb.customInst.update(dt, 0.9);
+    } else {
+      pb.torso.rotation.x = 0.22 + Math.sin(elapsed * 1.8) * 0.04;
+      pb.torso.rotation.y = stir * 0.16;
+      pb.armR.rotation.x = -0.82 + Math.cos(elapsed * 2.9) * 0.18;
+      pb.head.rotation.y = stir * 0.22;
+    }
+    pb.burnerFlame.scale.set(1 + Math.sin(elapsed * 14) * 0.14, 1 + Math.cos(elapsed * 17) * 0.22, 1);
+    pb.brewSurface.position.y = pb.brewSurface.position.y * 0 + (pb.brewSurface.userData.baseY ?? pb.brewSurface.position.y);
+    pb.brewSurface.userData.baseY ??= pb.brewSurface.position.y;
+    pb.brewSurface.scale.set(1 + Math.sin(elapsed * 4.5) * 0.04, 1, 1 + Math.cos(elapsed * 4.5) * 0.04);
+  }
+
+  // 2c. Baker pulling fresh crusty loaf from brick oven
+  if (ud.bakerNpc) {
+    const bk = ud.bakerNpc as {
+      torso: THREE.Group;
+      head: THREE.Group;
+      armR: THREE.Group;
+      peelGroup: THREE.Group;
+      customInst?: CustomModelInstance;
+    };
+    const drawCycle = Math.sin(elapsed * 1.45);
+    if (bk.customInst) {
+      bk.customInst.setAction('tinker', 0.12);
+      bk.customInst.setHeadLookTarget(drawCycle * 0.15, -0.1, 0.8);
+      bk.customInst.update(dt, 0.85);
+    } else {
+      bk.torso.rotation.x = 0.08 + drawCycle * 0.08;
+      bk.armR.rotation.x = -0.65 + drawCycle * 0.22;
+    }
+    bk.peelGroup.position.z = 0.02 + drawCycle * 0.22;
+  }
+
+  // 3. Villager raking or sweeping front porch
   if (ud.rakingVillager) {
     const rv = ud.rakingVillager as {
       torso: THREE.Group;
@@ -2172,7 +3313,126 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
     rv.rakePivot.rotation.z = Math.cos(elapsed * 2.8) * 0.16;
   }
 
-  // 4. Tethered saddle horses outside the tavern
+  // 3b. Old Lady Beating Hanging Rug on Wire with a Broom
+  if (ud.rugBeatingLady) {
+    const rb = ud.rugBeatingLady as {
+      torso: THREE.Group;
+      armR: THREE.Group;
+      rugPivot: THREE.Group;
+      customInst?: CustomModelInstance;
+    };
+    const beatT = (elapsed * 1.4) % 1;
+    const whack = beatT < 0.6 ? -Math.sin((beatT / 0.6) * Math.PI * 0.5) * 0.85 : -0.85 + ((beatT - 0.6) / 0.4) * 1.05;
+    if (rb.customInst) {
+      rb.customInst.setAction('tinker', 0.12);
+      rb.customInst.update(dt, 1.15);
+    } else {
+      rb.armR.rotation.x = -0.65 + whack;
+      rb.torso.rotation.x = 0.16 + Math.max(0, whack) * 0.12;
+    }
+    const recoil = beatT > 0.85 ? Math.sin(((beatT - 0.85) / 0.15) * Math.PI) * 0.26 : Math.sin(elapsed * 1.6) * 0.04;
+    rb.rugPivot.rotation.x = recoil;
+  }
+
+  // 3c. Woodsman Chopping Firewood on Stump
+  if (ud.woodChopper) {
+    const wc = ud.woodChopper as {
+      torso: THREE.Group;
+      armR: THREE.Group;
+      customInst?: CustomModelInstance;
+    };
+    const chopT = (elapsed * 0.95) % 1;
+    const swing = chopT < 0.65 ? -Math.sin((chopT / 0.65) * Math.PI * 0.5) * 1.25 : -1.25 + ((chopT - 0.65) / 0.35) * 1.52;
+    if (wc.customInst) {
+      wc.customInst.setAction('tinker', 0.12);
+      wc.customInst.update(dt, 1.25);
+    } else {
+      wc.armR.rotation.x = -0.5 + swing;
+      wc.torso.rotation.x = Math.max(0, swing) * 0.18;
+    }
+  }
+
+  // 3d. Gossiping Villagers Cluster
+  if (ud.gossipCluster) {
+    const gossips = ud.gossipCluster as {
+      torso: THREE.Group;
+      head: THREE.Group;
+      armR: THREE.Group;
+      phase: number;
+      customInst?: CustomModelInstance;
+    }[];
+    for (const g of gossips) {
+      const talk = Math.sin(elapsed * 3.4 + g.phase);
+      if (g.customInst) {
+        g.customInst.setAction('idle', 0.12);
+        g.customInst.setHeadLookTarget(talk * 0.28, Math.cos(elapsed * 4.2 + g.phase) * 0.12, 0.8);
+        g.customInst.setWaveOverlay(talk > 0.35);
+        g.customInst.update(dt, 1);
+      } else {
+        g.head.rotation.y = talk * 0.28;
+        g.head.rotation.x = Math.cos(elapsed * 4.5 + g.phase) * 0.1;
+        g.armR.rotation.x = -0.45 + Math.max(0, talk) * -0.42;
+      }
+    }
+  }
+
+  // 3e. Children Playing Chase / Hide-and-Seek Loop
+  if (ud.chaseKids) {
+    const kids = ud.chaseKids as {
+      pivot: THREE.Group;
+      radiusX: number;
+      radiusZ: number;
+      speed: number;
+      offset: number;
+      customInst?: CustomModelInstance;
+    }[];
+    for (const k of kids) {
+      const ang = elapsed * k.speed + k.offset;
+      const nx = Math.cos(ang) * k.radiusX;
+      const nz = Math.sin(ang * 2) * k.radiusZ * 0.55;
+      const dx = -Math.sin(ang) * k.radiusX * k.speed;
+      const dz = Math.cos(ang * 2) * k.radiusZ * 0.55 * 2 * k.speed;
+      k.pivot.position.set(nx, Math.abs(Math.sin(elapsed * 9.5 + k.offset)) * 0.14, nz);
+      k.pivot.rotation.y = Math.atan2(dx, dz);
+      if (k.customInst) {
+        k.customInst.setAction('run', 0.12);
+        k.customInst.update(dt, 1.35);
+      }
+    }
+  }
+
+  // 3f. Child Splashing in Shallow River Bend
+  if (ud.splashingChild) {
+    const sc = ud.splashingChild as {
+      childRoot: THREE.Group;
+      splashRing: THREE.Mesh;
+      drops: THREE.Group;
+      customInst?: CustomModelInstance;
+    };
+    const splashPhase = (elapsed * 1.9) % 1;
+    sc.childRoot.position.y = Math.abs(Math.sin(elapsed * 6.0)) * 0.18;
+    sc.childRoot.rotation.y = Math.sin(elapsed * 1.8) * 0.38;
+    if (sc.customInst) {
+      sc.customInst.setAction('jump', 0.12);
+      sc.customInst.update(dt, 1.2);
+    }
+    const rScale = 0.55 + splashPhase * 1.45;
+    sc.splashRing.scale.set(rScale, 1, rScale);
+    sc.splashRing.position.y = 0.04;
+    const dropChildren = sc.drops.children;
+    for (let i = 0; i < dropChildren.length; i++) {
+      const a = (i / dropChildren.length) * Math.PI * 2;
+      const dtPhase = (splashPhase + i * 0.11) % 1;
+      dropChildren[i].position.set(
+        Math.cos(a) * (0.25 + dtPhase * 0.65),
+        Math.sin(dtPhase * Math.PI) * 0.55,
+        Math.sin(a) * (0.25 + dtPhase * 0.65)
+      );
+      dropChildren[i].scale.setScalar(Math.max(0.1, 1 - dtPhase));
+    }
+  }
+
+  // 4. Tethered saddle horses outside the tavern & around town oak tree
   if (ud.tetheredHorses) {
     const horses = ud.tetheredHorses as {
       headPivot: THREE.Group;
@@ -2195,7 +3455,7 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
     (ud.spinningWindmillRotor as THREE.Group).rotation.z = elapsed * 0.85;
   }
 
-  // 6. Pasture Livestock (Grazing Cows, Rooting Pigs & Pecking Chickens)
+  // 6. Pasture Livestock, Forest Glade Animals, Cave Sleeping Bear & Swarming Beehive
   if (ud.grazingCow) {
     const gc = ud.grazingCow as { headPivot: THREE.Object3D; tailPivot: THREE.Object3D; phase: number };
     gc.headPivot.rotation.x = 0.22 + Math.sin(elapsed * 1.2 + gc.phase) * 0.18;
@@ -2226,10 +3486,12 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
       headPivot: THREE.Group;
       tailPivot: THREE.Group;
       phase: number;
+      lookUpAngle?: number;
     };
-    wd.tailPivot.rotation.z = Math.sin(elapsed * 7.5 + wd.phase) * 0.36;
-    wd.headPivot.rotation.y = Math.sin(elapsed * 1.4 + wd.phase) * 0.22;
-    wd.headPivot.rotation.z = Math.cos(elapsed * 1.9 + wd.phase) * 0.09;
+    wd.tailPivot.rotation.z = Math.sin(elapsed * 8.2 + wd.phase) * 0.42;
+    wd.headPivot.rotation.x = (wd.lookUpAngle ?? 0) + Math.sin(elapsed * 1.9 + wd.phase) * 0.05;
+    wd.headPivot.rotation.y = Math.sin(elapsed * 1.3 + wd.phase) * (wd.lookUpAngle ? 0.08 : 0.22);
+    wd.headPivot.rotation.z = Math.cos(elapsed * 1.9 + wd.phase) * 0.08;
   }
   if (ud.freePastureHorse && !ud.playModeControlled) {
     const fph = ud.freePastureHorse as {
@@ -2241,6 +3503,97 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
     fph.neckPivot.rotation.x = 0.14 + Math.sin(elapsed * 0.85 + fph.phase) * 0.18;
     fph.headPivot.rotation.x = Math.sin(elapsed * 1.3 + fph.phase) * 0.09;
     fph.tailPivot.rotation.z = Math.sin(elapsed * 3.1 + fph.phase) * 0.22;
+  }
+
+  // 7. Forest Glade Animal Council (warm campfire flicker + woodland friends nodding)
+  if (ud.forestGladeCouncil) {
+    const fg = ud.forestGladeCouncil as {
+      fireFlames: THREE.Mesh[];
+      critters: { group: THREE.Group; phase: number }[];
+    };
+    for (let i = 0; i < fg.fireFlames.length; i++) {
+      const fl = fg.fireFlames[i];
+      fl.scale.set(
+        1 + Math.sin(elapsed * 10 + i) * 0.15,
+        1 + Math.cos(elapsed * 13 + i * 1.4) * 0.26,
+        1 + Math.sin(elapsed * 9 + i) * 0.15
+      );
+    }
+    for (const c of fg.critters) {
+      c.group.rotation.x = Math.sin(elapsed * 1.8 + c.phase) * 0.09;
+      c.group.position.y = (c.group.userData.baseY ?? 0) + Math.max(0, Math.sin(elapsed * 2.2 + c.phase)) * 0.04;
+    }
+  }
+
+  // 8. Snoring Sleeping Friendly Bear inside the Bear Den dreaming of honey
+  if (ud.sleepingBear) {
+    const sb = ud.sleepingBear as {
+      bellyMesh: THREE.Mesh;
+      headGroup: THREE.Group;
+      dreamGroup: THREE.Group;
+    };
+    const snore = Math.sin(elapsed * 1.45);
+    sb.bellyMesh.scale.set(1.12 + snore * 0.055, 0.82 + snore * 0.075, 1.38 + snore * 0.04);
+    sb.headGroup.rotation.x = 0.12 + snore * 0.06;
+    sb.dreamGroup.position.y = 1.45 + Math.sin(elapsed * 1.45 - 0.5) * 0.14;
+    sb.dreamGroup.rotation.y = elapsed * 0.45;
+  }
+
+  // 9. Gnarly Beehive Tree with Swarming Buzzing Bees
+  if (ud.beehiveTree) {
+    const bt = ud.beehiveTree as {
+      hivePivot: THREE.Group;
+      bees: { mesh: THREE.Object3D; phase: number; radius: number; speed: number; yOff: number }[];
+    };
+    bt.hivePivot.rotation.z = Math.sin(elapsed * 1.7) * 0.05;
+    for (const b of bt.bees) {
+      const ang = elapsed * b.speed + b.phase;
+      const nx = Math.cos(ang) * b.radius;
+      const nz = Math.sin(ang * 1.18) * b.radius;
+      const ny = b.yOff + Math.sin(elapsed * 5.2 + b.phase) * 0.22;
+      b.mesh.position.set(nx, ny, nz);
+      b.mesh.rotation.y = -ang;
+    }
+  }
+
+  // 10. Stylized Rising Chimney Smoke Puffs (Ghibli cream-white billowy curls!)
+  if (ud.chimneySmokePuffs) {
+    const puffs = ud.chimneySmokePuffs as StorybookSmokePuffHandle[];
+    for (let i = 0; i < puffs.length; i++) {
+      const pf = puffs[i];
+      const life = (elapsed * 0.24 + pf.phase) % 1;
+      const swayX = Math.sin(elapsed * 1.1 + pf.phase * 6.28) * 0.26 * life;
+      const swayZ = Math.cos(elapsed * 0.9 + pf.phase * 6.28) * 0.2 * life;
+      pf.mesh.position.set(
+        pf.baseX + pf.driftX * life * life + swayX,
+        pf.baseY + pf.maxRise * life,
+        pf.baseZ + pf.driftZ * life * life + swayZ
+      );
+      const puffScale =
+        life < 0.14
+          ? 0.45 + (life / 0.14) * 0.55
+          : life > 0.78
+            ? Math.max(0.05, (1 - life) / 0.22) * 1.85
+            : 1.0 + life * 1.1;
+      pf.mesh.scale.set(puffScale * 1.08, puffScale * 0.92, puffScale);
+    }
+  }
+
+  // 11. Swaying Clotheslines & Watchtower Pennant Flag
+  if (ud.swayingClothItems) {
+    const items = ud.swayingClothItems as StorybookClothSwayHandle[];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const breeze =
+        Math.sin(elapsed * 2.1 + it.phase) * it.amp +
+        Math.sin(elapsed * 4.3 + it.phase * 1.7) * (it.amp * 0.35);
+      if (it.axis === 'x') {
+        it.mesh.rotation.x = breeze;
+      } else {
+        it.mesh.rotation.y = breeze * 0.85;
+        it.mesh.rotation.z = breeze * 0.22;
+      }
+    }
   }
 }
 
@@ -2290,9 +3643,31 @@ export function buildRpgCustomPropOrBuildingMesh(entity: LevelEntity): THREE.Gro
     lowerName.includes('crossroads signpost') ||
     lowerNotes.includes('crossroadssignpost') ||
     lowerName.includes('cow') ||
-    lowerName.includes('pig');
+    lowerName.includes('pig') ||
+    lowerNotes.includes('butcherdog') ||
+    lowerNotes.includes('rugbeating') ||
+    lowerNotes.includes('woodchopper') ||
+    lowerNotes.includes('gossip') ||
+    lowerNotes.includes('chasekids') ||
+    lowerNotes.includes('splashingchild') ||
+    lowerNotes.includes('animalmeeting') ||
+    lowerNotes.includes('sleepingbear') ||
+    lowerNotes.includes('beehive') ||
+    lowerNotes.includes('roadrider') ||
+    lowerName.includes('watchtower') ||
+    lowerNotes.includes('watchtower');
 
   if (!isRpg) return null;
+
+  // Storybook Village Watchtower (stone plinth, peeled-plaster shaft with corner quoins & climbing ivy,
+  // overhanging timber belfry, flared indigo-plum skirt roof, and fluttering crimson pennant flag)
+  if (lowerName.includes('watchtower') || lowerNotes.includes('watchtower')) {
+    let seed = 42;
+    for (let i = 0; i < entity.id.length; i++) {
+      seed = (seed * 31 + entity.id.charCodeAt(i)) & 0x7fffffff;
+    }
+    return buildStorybookWatchtowerMesh(seed);
+  }
 
   const root = new THREE.Group();
   const stoneMat = new THREE.MeshStandardMaterial({ color: '#6E737B', roughness: 0.9 });
@@ -2487,10 +3862,11 @@ export function buildRpgCustomPropOrBuildingMesh(entity: LevelEntity): THREE.Gro
 
   // 3c. Roaming Friendly Village Dog (Organic SDF Marching Cubes SkinnedMesh + Wagging Tail, Collar & Expressive Face)
   if (
-    lowerNotes.includes('villagedog') ||
-    lowerName.includes('dog') ||
-    lowerName.includes('pugglewuggle') ||
-    lowerName.includes('pomeranian')
+    !lowerNotes.includes('butcherdog') &&
+    (lowerNotes.includes('villagedog') ||
+      lowerName.includes('dog') ||
+      lowerName.includes('pugglewuggle') ||
+      lowerName.includes('pomeranian'))
   ) {
     const tintLow = (entity.styleTint ?? '').toLowerCase();
     const isPomeranian =
@@ -2538,7 +3914,7 @@ export function buildRpgCustomPropOrBuildingMesh(entity: LevelEntity): THREE.Gro
   }
 
   // 4. Tethered Saddle Horses at Hitching Post & Water Trough (Outside Tavern)
-  if (lowerName.includes('horse') || lowerNotes.includes('tetheredhorses')) {
+  if (!lowerNotes.includes('roadrider') && (lowerName.includes('horse') || lowerNotes.includes('tetheredhorses'))) {
     const ropeMat = new THREE.MeshStandardMaterial({ color: '#A38655', roughness: 0.9 });
     // Hitching rail & water trough
     for (const px of [-1.35, 1.35]) {
@@ -2964,26 +4340,77 @@ export function buildRpgCustomPropOrBuildingMesh(entity: LevelEntity): THREE.Gro
     return root;
   }
 
-  // 15. River Watermill & Timber Sawmill with Rotating Overshot Waterwheel
+  // 15. River Watermill & Timber Sawmill with Rotating Overshot Waterwheel & Flared Storybook Roof
   if (lowerName.includes('watermill') || lowerName.includes('sawmill') || lowerNotes.includes('watermill')) {
-    const millPlinth = new THREE.Mesh(new THREE.BoxGeometry(6.0, 1.8, 5.2), darkStoneMat);
+    const sbTex = getStorybookTextures();
+    const millStoneMat = new THREE.MeshStandardMaterial({
+      color: '#ACA598',
+      map: sbTex.stoneMap,
+      bumpMap: sbTex.stoneBump,
+      bumpScale: 0.04,
+      roughness: 0.9,
+    });
+    const millPlasterMat = new THREE.MeshStandardMaterial({
+      color: '#F4EBDC',
+      map: sbTex.plasterMap,
+      bumpMap: sbTex.plasterBump,
+      bumpScale: 0.036,
+      roughness: 0.88,
+    });
+    const millTimberMat = new THREE.MeshStandardMaterial({
+      color: '#8D5B34',
+      map: sbTex.timberMap,
+      bumpMap: sbTex.timberBump,
+      bumpScale: 0.03,
+      roughness: 0.82,
+    });
+    const millRoofMat = new THREE.MeshStandardMaterial({
+      color: '#55657E',
+      map: sbTex.roofMap,
+      roughness: 0.8,
+    });
+    const millGlassMat = new THREE.MeshStandardMaterial({
+      color: '#7999B8',
+      emissive: '#F59E0B',
+      emissiveIntensity: 0.35,
+      roughness: 0.25,
+    });
+    const millPlinth = new THREE.Mesh(new THREE.BoxGeometry(6.1, 1.85, 5.3), millStoneMat);
     millPlinth.position.set(0, 0.45, 0);
     millPlinth.castShadow = true;
     millPlinth.receiveShadow = true;
-    const millBody = new THREE.Mesh(new THREE.BoxGeometry(5.4, 3.2, 4.6), plasterMat);
+    const millBody = new THREE.Mesh(new THREE.BoxGeometry(5.5, 3.25, 4.7), millPlasterMat);
     millBody.position.set(0, 2.75, 0);
     millBody.castShadow = true;
-    const millRoof = new THREE.Mesh(new THREE.ConeGeometry(4.2, 2.4, 4), roofMat);
-    millRoof.rotation.y = Math.PI / 4;
-    millRoof.scale.set(1.06, 1, 0.94);
-    millRoof.position.set(0, 5.45, 0);
-    millRoof.castShadow = true;
+    millBody.receiveShadow = true;
+    const millRoof = createStorybookSweptRoofGroup({
+      halfW: 2.95,
+      halfD: 2.55,
+      peakH: 2.85,
+      floorY: 1.15,
+      wallH: 3.22,
+      roofMat: millRoofMat,
+      timberMat: millTimberMat,
+      wallMat: millPlasterMat,
+      stoneMat: millStoneMat,
+      darkStoneMat: millStoneMat,
+      windowGlassMat: millGlassMat,
+      buildingType: 'greengrocer',
+      entitySeed: 77,
+      tagArchPart: () => {},
+    });
     root.add(millPlinth, millBody, millRoof);
+    if (millRoof.userData.chimneySmokePuffs) {
+      root.userData.chimneySmokePuffs = millRoof.userData.chimneySmokePuffs;
+    }
 
-    // Timber framing posts & open log-sawing shed awning
-    for (const sx of [-2.65, 2.65]) {
-      for (const sz of [-2.25, 2.25]) {
-        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.26, 3.3, 0.26), timberMat);
+    // Friendly beveled timber framing posts
+    for (const sx of [-2.72, 2.72]) {
+      for (const sz of [-2.32, 2.32]) {
+        const beam = new THREE.Mesh(
+          createHandHewnTimberGeometry(0.28, 3.35, 0.28, { curveAxis: 'y', bevelScale: 0.16, seed: 88 }),
+          millTimberMat
+        );
         beam.position.set(sx, 2.75, sz);
         root.add(beam);
       }
@@ -3143,6 +4570,495 @@ export function buildRpgCustomPropOrBuildingMesh(entity: LevelEntity): THREE.Gro
   // 20. Pasture Farm Pig (organic SDF Marching-Cubes creature with snout-rooting & tail-wiggle animation)
   if (lowerName.includes('pig') || lowerNotes.includes('pasturepig')) {
     return populateOrganicSdfPasturePig(root, entity);
+  }
+
+  // 21. Dog Sitting Intently Staring Up at Butcher Sausages
+  if (lowerNotes.includes('butcherdog')) {
+    populateOrganicSdfVillageDog(root, {
+      coatHex: '#C27D38',
+      patchHex: '#F3E5D0',
+      collarHex: '#B91C1C',
+      breed: 'terrier',
+      phase: 1.1,
+    });
+    if (root.userData.wanderingDog) {
+      (root.userData.wanderingDog as { lookUpAngle?: number }).lookUpAngle = -0.58;
+    }
+    return root;
+  }
+
+  // 22. Old Lady Beating a Hanging Rug on a Clothesline Wire with a Broom
+  if (lowerNotes.includes('rugbeating')) {
+    for (const px of [-1.45, 1.45]) {
+      const post = new THREE.Mesh(
+        createHandHewnTimberGeometry(0.14, 2.35, 0.14, { curveAxis: 'y', seed: px > 0 ? 11 : 12 }),
+        timberMat
+      );
+      post.position.set(px, 1.18, 0);
+      post.castShadow = true;
+      root.add(post);
+    }
+    const lineMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.5, metalness: 0.6 });
+    const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 2.9, 6), lineMat);
+    wire.rotation.z = Math.PI * 0.5;
+    wire.position.set(0, 2.22, 0);
+    root.add(wire);
+
+    const rugPivot = new THREE.Group();
+    rugPivot.position.set(0, 2.22, 0);
+    const rugMat = new THREE.MeshStandardMaterial({ color: '#991B1B', roughness: 0.92, side: THREE.DoubleSide });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: '#D97706', roughness: 0.9 });
+    const rugBody = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.25, 0.08, 4, 4, 1), rugMat);
+    rugBody.position.y = -0.68;
+    rugBody.castShadow = true;
+    const rugTrim = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.18, 0.1), stripeMat);
+    rugTrim.position.y = -0.95;
+    rugPivot.add(rugBody, rugTrim);
+    root.add(rugPivot);
+
+    const oldLady = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_rug_beating_lady',
+      tunicColor: '#5B21B6',
+      hairColor: '#E2E8F0',
+      apronColor: '#FEF3C7',
+    });
+    oldLady.root.position.set(0.15, 0, 1.05);
+    oldLady.root.rotation.y = Math.PI;
+    const broom = new THREE.Group();
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.25, 6), timberMat);
+    shaft.rotation.x = 0.45;
+    shaft.position.set(0, -0.15, 0.35);
+    const bristles = new THREE.Mesh(
+      new THREE.BoxGeometry(0.36, 0.14, 0.14),
+      new THREE.MeshStandardMaterial({ color: '#D4A857', roughness: 0.92 })
+    );
+    bristles.position.set(0, -0.58, 0.65);
+    broom.add(shaft, bristles);
+    if (oldLady.rightHandBone) {
+      oldLady.rightHandBone.add(broom);
+    } else {
+      oldLady.armR.add(broom);
+    }
+    root.add(oldLady.root);
+    root.userData.rugBeatingLady = {
+      torso: oldLady.torso,
+      armR: oldLady.armR,
+      rugPivot,
+      customInst: oldLady.customInst,
+    };
+    return root;
+  }
+
+  // 23. Man Chopping Firewood on Oak Stump beside Stacked Firewood Pile
+  if (lowerNotes.includes('woodchopper')) {
+    const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.56, 0.72, 10), timberMat);
+    stump.position.set(0, 0.36, 0);
+    stump.castShadow = true;
+    const splitLog = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.46, 8), weatheredWoodMat);
+    splitLog.position.set(0, 0.95, 0);
+    root.add(stump, splitLog);
+
+    // Stacked pyramid pile of split firewood
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 4 - row; col++) {
+        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.15, 0.72, 7), weatheredWoodMat);
+        log.rotation.x = Math.PI * 0.5;
+        log.position.set(-1.35 + col * 0.3 + row * 0.15, 0.15 + row * 0.24, -0.45);
+        log.castShadow = true;
+        root.add(log);
+      }
+    }
+
+    const chopper = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_wood_chopper',
+      tunicColor: '#92400E',
+      hairColor: '#451A03',
+      apronColor: '#78350F',
+    });
+    chopper.root.position.set(0, 0, 1.12);
+    chopper.root.rotation.y = Math.PI;
+    const axe = new THREE.Group();
+    const axeHaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.88, 6), timberMat);
+    axeHaft.rotation.x = Math.PI * 0.44;
+    axeHaft.position.set(0, -0.02, 0.38);
+    const axeBlade = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.22, 0.28),
+      new THREE.MeshStandardMaterial({ color: '#94A3B8', metalness: 0.78, roughness: 0.32 })
+    );
+    axeBlade.position.set(0, 0.04, 0.78);
+    axe.add(axeHaft, axeBlade);
+    if (chopper.rightHandBone) {
+      chopper.rightHandBone.add(axe);
+    } else {
+      chopper.armR.add(axe);
+    }
+    root.add(chopper.root);
+    root.userData.woodChopper = {
+      torso: chopper.torso,
+      armR: chopper.armR,
+      customInst: chopper.customInst,
+    };
+    return root;
+  }
+
+  // 24. Gossiping Village Folk Cluster
+  if (lowerNotes.includes('gossip')) {
+    const colors = ['#0F766E', '#B45309', '#991B1B'];
+    const gossips: {
+      torso: THREE.Group;
+      head: THREE.Group;
+      armR: THREE.Group;
+      phase: number;
+      customInst?: CustomModelInstance;
+    }[] = [];
+    for (let i = 0; i < 3; i++) {
+      const ang = (i / 3) * Math.PI * 2;
+      const fig = buildMiniVillagerFigure({
+        profileKeyOrSeed: `rpg_gossip_${i}`,
+        tunicColor: colors[i % colors.length],
+        hairColor: i === 1 ? '#CBD5E1' : '#451A03',
+        apronColor: '#F5F5F4',
+      });
+      fig.root.position.set(Math.cos(ang) * 0.85, 0, Math.sin(ang) * 0.85);
+      fig.root.rotation.y = Math.atan2(-Math.cos(ang), -Math.sin(ang));
+      root.add(fig.root);
+      gossips.push({
+        torso: fig.torso,
+        head: fig.head,
+        armR: fig.armR,
+        phase: i * 1.9,
+        customInst: fig.customInst,
+      });
+    }
+    root.userData.gossipCluster = gossips;
+    return root;
+  }
+
+  // 25. Children Playing Chase & Hide-and-Seek
+  if (lowerNotes.includes('chasekids')) {
+    const kidColors = ['#0284C7', '#E11D48', '#16A34A'];
+    const kids: {
+      pivot: THREE.Group;
+      radiusX: number;
+      radiusZ: number;
+      speed: number;
+      offset: number;
+      customInst?: CustomModelInstance;
+    }[] = [];
+    for (let i = 0; i < 3; i++) {
+      const fig = buildMiniVillagerFigure({
+        profileKeyOrSeed: `rpg_kid_chase_${i}`,
+        tunicColor: kidColors[i],
+        hairColor: i === 0 ? '#F59E0B' : '#451A03',
+      });
+      fig.root.scale.setScalar(0.68);
+      root.add(fig.root);
+      kids.push({
+        pivot: fig.root,
+        radiusX: 2.6,
+        radiusZ: 2.0,
+        speed: 1.55,
+        offset: i * 1.15,
+        customInst: fig.customInst,
+      });
+    }
+    root.userData.chaseKids = kids;
+    return root;
+  }
+
+  // 26. Child Splashing in Shallow River Bend
+  if (lowerNotes.includes('splashingchild')) {
+    const child = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_river_splash_kid',
+      tunicColor: '#0369A1',
+      hairColor: '#78350F',
+    });
+    child.root.scale.setScalar(0.7);
+    root.add(child.root);
+    const splashMat = new THREE.MeshStandardMaterial({
+      color: '#E0F2FE',
+      emissive: '#BAE6FD',
+      emissiveIntensity: 0.45,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const splashRing = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.04, 6, 18), splashMat);
+    splashRing.rotation.x = Math.PI * 0.5;
+    const drops = new THREE.Group();
+    const dropGeo = new THREE.SphereGeometry(0.055, 6, 6);
+    for (let d = 0; d < 10; d++) {
+      drops.add(new THREE.Mesh(dropGeo, splashMat));
+    }
+    root.add(splashRing, drops);
+    root.userData.splashingChild = {
+      childRoot: child.root,
+      splashRing,
+      drops,
+      customInst: child.customInst,
+    };
+    return root;
+  }
+
+  // 27. Woodland Forest Glade Animal Council (Mossy Log + Large Mossy Rock + Campfire + Animal Friends)
+  if (lowerNotes.includes('animalmeeting')) {
+    // Warm Stone Ring & Flickering Campfire
+    const stoneRingGeo = new THREE.DodecahedronGeometry(0.2, 0);
+    for (let s = 0; s < 9; s++) {
+      const a = (s / 9) * Math.PI * 2;
+      const st = new THREE.Mesh(stoneRingGeo, stoneMat);
+      st.position.set(Math.cos(a) * 0.72, 0.1, Math.sin(a) * 0.72);
+      st.scale.set(1.1, 0.72, 1.0);
+      root.add(st);
+    }
+    const coals = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.32, 0),
+      new THREE.MeshStandardMaterial({ color: '#FF5722', emissive: '#FF3D00', emissiveIntensity: 2.2 })
+    );
+    coals.scale.set(1.2, 0.45, 1.2);
+    coals.position.y = 0.14;
+    root.add(coals);
+    const fireFlames: THREE.Mesh[] = [];
+    const fMat = new THREE.MeshStandardMaterial({
+      color: '#FBBF24',
+      emissive: '#F97316',
+      emissiveIntensity: 2.4,
+      transparent: true,
+      opacity: 0.88,
+    });
+    for (let f = 0; f < 3; f++) {
+      const fl = new THREE.Mesh(new THREE.ConeGeometry(0.18 - f * 0.03, 0.62 - f * 0.1, 7), fMat);
+      fl.position.set((f - 1) * 0.1, 0.36, (f % 2 - 0.5) * 0.1);
+      root.add(fl);
+      fireFlames.push(fl);
+    }
+
+    // Large Mossy-Topped Fallen Log on Left + Large Mossy Boulder on Right
+    const fallenLog = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.52, 3.2, 10), timberMat);
+    fallenLog.rotation.z = Math.PI * 0.5;
+    fallenLog.rotation.y = 0.45;
+    fallenLog.position.set(-2.05, 0.38, -0.5);
+    fallenLog.castShadow = true;
+    const logMossCap = new THREE.Mesh(new THREE.CylinderGeometry(0.47, 0.47, 2.8, 10, 1, false, 0, Math.PI), mossMat);
+    logMossCap.rotation.z = Math.PI * 0.5;
+    logMossCap.rotation.y = 0.45;
+    logMossCap.position.set(-2.05, 0.46, -0.5);
+    root.add(fallenLog, logMossCap);
+
+    const mossyRock = new THREE.Mesh(new THREE.DodecahedronGeometry(1.15, 1), darkStoneMat);
+    mossyRock.scale.set(1.25, 0.72, 1.15);
+    mossyRock.position.set(2.15, 0.52, -0.4);
+    mossyRock.castShadow = true;
+    const rockMoss = new THREE.Mesh(new THREE.SphereGeometry(1.05, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.45), mossMat);
+    rockMoss.scale.set(1.22, 0.62, 1.12);
+    rockMoss.position.set(2.15, 0.68, -0.4);
+    root.add(mossyRock, rockMoss);
+
+    // Friendly Woodland Animal Friends Gathered in Council (Fox, Rabbit, Badger/Owl, Squirrel)
+    const critters: { group: THREE.Group; phase: number }[] = [];
+    const buildCritter = (
+      col: string,
+      bellCol: string,
+      px: number,
+      py: number,
+      pz: number,
+      sc: number,
+      hasLongEars: boolean,
+      phase: number
+    ) => {
+      const cg = new THREE.Group();
+      cg.position.set(px, py, pz);
+      cg.userData.baseY = py;
+      cg.rotation.y = Math.atan2(-px, -pz);
+      const cMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.78 });
+      const bMat = new THREE.MeshStandardMaterial({ color: bellCol, roughness: 0.8 });
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.28 * sc, 10, 8), cMat);
+      body.scale.set(1.0, 1.15, 1.15);
+      body.position.y = 0.28 * sc;
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.2 * sc, 10, 8), cMat);
+      head.position.set(0, 0.56 * sc, 0.14 * sc);
+      const belly = new THREE.Mesh(new THREE.SphereGeometry(0.18 * sc, 8, 8), bMat);
+      belly.position.set(0, 0.28 * sc, 0.18 * sc);
+      const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.08 * sc, 0.26 * sc, 4, 8), cMat);
+      tail.position.set(0, 0.26 * sc, -0.3 * sc);
+      tail.rotation.x = -0.8;
+      cg.add(body, head, belly, tail);
+      for (const side of [-1, 1]) {
+        const ear = new THREE.Mesh(
+          hasLongEars ? new THREE.CapsuleGeometry(0.04 * sc, 0.22 * sc, 4, 6) : new THREE.ConeGeometry(0.065 * sc, 0.15 * sc, 6),
+          cMat
+        );
+        ear.position.set(side * 0.1 * sc, (hasLongEars ? 0.8 : 0.72) * sc, 0.14 * sc);
+        cg.add(ear);
+      }
+      root.add(cg);
+      critters.push({ group: cg, phase });
+    };
+    buildCritter('#D97706', '#FEF3C7', -1.85, 0.82, -0.35, 1.0, false, 0.3); // Fox perched on mossy log
+    buildCritter('#E7E5E4', '#FFFFFF', 2.05, 1.18, -0.32, 0.85, true, 1.5); // White Rabbit perched on mossy boulder
+    buildCritter('#78350F', '#D6D3D1', -0.55, 0.0, 1.65, 0.78, false, 2.7); // Woodland Badger/Squirrel by campfire
+    buildCritter('#92400E', '#FDE68A', 0.95, 0.0, 1.55, 0.72, false, 4.1); // Squirrel sitting upright
+    root.userData.forestGladeCouncil = { fireFlames, critters };
+    return root;
+  }
+
+  // 28. Friendly Snoring Cave Bear Curled Up Dreaming of Honey
+  if (lowerNotes.includes('sleepingbear')) {
+    const furMat = new THREE.MeshStandardMaterial({ color: '#6D4226', roughness: 0.86 });
+    const muzzleMat = new THREE.MeshStandardMaterial({ color: '#A1744F', roughness: 0.82 });
+    const leafBed = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.75, 1.9, 0.18, 12),
+      new THREE.MeshStandardMaterial({ color: '#854D27', roughness: 0.92 })
+    );
+    leafBed.position.y = 0.09;
+    root.add(leafBed);
+
+    const bellyMesh = new THREE.Mesh(new THREE.SphereGeometry(0.88, 14, 12), furMat);
+    bellyMesh.scale.set(1.12, 0.82, 1.38);
+    bellyMesh.position.set(0, 0.68, -0.1);
+    bellyMesh.castShadow = true;
+    root.add(bellyMesh);
+
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0.32, 0.65, 0.96);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.46, 12, 10), furMat);
+    const snout = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), muzzleMat);
+    snout.scale.set(1.0, 0.82, 1.18);
+    snout.position.set(0, -0.08, 0.36);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 8), darkStoneMat);
+    nose.position.set(0, -0.02, 0.62);
+    headGroup.add(skull, snout, nose);
+    for (const side of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), furMat);
+      ear.position.set(side * 0.3, 0.34, -0.05);
+      headGroup.add(ear);
+    }
+    root.add(headGroup);
+
+    // Paws tucked comfortably around head & side
+    for (const [px, py, pz] of [[-0.55, 0.26, 0.88], [0.68, 0.26, 0.72], [-0.72, 0.26, -0.58], [0.72, 0.26, -0.58]]) {
+      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), furMat);
+      paw.scale.set(1.15, 0.65, 1.25);
+      paw.position.set(px, py, pz);
+      root.add(paw);
+    }
+
+    // Floating Golden Honey-Pot Dream Bubble above Bear!
+    const dreamGroup = new THREE.Group();
+    dreamGroup.position.set(0.2, 1.45, 0.9);
+    const honeyGlowMat = new THREE.MeshStandardMaterial({
+      color: '#FBBF24',
+      emissive: '#F59E0B',
+      emissiveIntensity: 1.35,
+      transparent: true,
+      opacity: 0.82,
+    });
+    const pot = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), honeyGlowMat);
+    const puff1 = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), honeyGlowMat);
+    puff1.position.set(0, -0.35, 0);
+    const puff2 = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), honeyGlowMat);
+    puff2.position.set(0.06, -0.18, 0);
+    dreamGroup.add(pot, puff1, puff2);
+    root.add(dreamGroup);
+
+    root.userData.sleepingBear = { bellyMesh, headGroup, dreamGroup };
+    return root;
+  }
+
+  // 29. Gnarly Crooked Tree with Hanging Beehive & Swarming Buzzing Bees
+  if (lowerNotes.includes('beehive')) {
+    const barkMat = new THREE.MeshStandardMaterial({ color: '#4A321F', roughness: 0.94 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: '#B45309', roughness: 0.86 });
+    const leafMat2 = new THREE.MeshStandardMaterial({ color: '#D97706', roughness: 0.86 });
+    // Gnarly crooked multi-segment trunk & roots
+    const trunkLow = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.68, 2.3, 8), barkMat);
+    trunkLow.position.set(0, 1.15, 0);
+    trunkLow.rotation.z = 0.08;
+    trunkLow.castShadow = true;
+    const trunkHigh = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.44, 2.1, 8), barkMat);
+    trunkHigh.position.set(-0.22, 2.95, 0.08);
+    trunkHigh.rotation.z = -0.14;
+    trunkHigh.castShadow = true;
+    const branchOut = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.19, 2.2, 7), barkMat);
+    branchOut.position.set(0.85, 3.15, 0);
+    branchOut.rotation.z = -1.18;
+    branchOut.castShadow = true;
+    root.add(trunkLow, trunkHigh, branchOut);
+
+    for (const [cx, cy, cz, r, m] of [
+      [-0.4, 4.35, 0, 1.45, leafMat],
+      [0.75, 4.05, 0.45, 1.2, leafMat2],
+      [-0.75, 3.85, -0.55, 1.15, leafMat2],
+    ] as const) {
+      const clump = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), m);
+      clump.position.set(cx, cy, cz);
+      clump.scale.set(1.15, 0.82, 1.1);
+      clump.castShadow = true;
+      root.add(clump);
+    }
+
+    // Hanging Golden Ribbed Beehive suspended beneath the gnarled limb
+    const hivePivot = new THREE.Group();
+    hivePivot.position.set(1.55, 3.38, 0);
+    const hiveMat = new THREE.MeshStandardMaterial({ color: '#D97706', roughness: 0.62 });
+    const hiveGold = new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.55 });
+    for (let ring = 0; ring < 4; ring++) {
+      const rad = [0.16, 0.24, 0.22, 0.13][ring];
+      const tier = new THREE.Mesh(new THREE.SphereGeometry(rad, 10, 8), ring % 2 === 0 ? hiveMat : hiveGold);
+      tier.scale.set(1.0, 0.65, 1.0);
+      tier.position.y = -0.14 - ring * 0.14;
+      hivePivot.add(tier);
+    }
+    root.add(hivePivot);
+
+    // 14 Swarming Animated Honeybees orbiting the hive!
+    const beeMat = new THREE.MeshStandardMaterial({ color: '#FACC15', emissive: '#CA8A04', emissiveIntensity: 0.35 });
+    const wingMat = new THREE.MeshBasicMaterial({ color: '#FFFFFF', transparent: true, opacity: 0.85 });
+    const bees: { mesh: THREE.Object3D; phase: number; radius: number; speed: number; yOff: number }[] = [];
+    for (let b = 0; b < 14; b++) {
+      const bg = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.042, 6, 6), beeMat);
+      body.scale.set(0.85, 0.85, 1.45);
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.01, 0.05), wingMat);
+      wing.position.y = 0.04;
+      bg.add(body, wing);
+      hivePivot.add(bg);
+      bees.push({
+        mesh: bg,
+        phase: b * 1.1,
+        radius: 0.42 + (b % 4) * 0.16,
+        speed: 2.2 + (b % 3) * 0.75,
+        yOff: -0.35 + ((b % 5) - 2) * 0.14,
+      });
+    }
+    root.userData.beehiveTree = { hivePivot, bees };
+    return root;
+  }
+
+  // 30. Mounted Road Horseback Rider (Period Villager Riding Saddled Organic SDF Horse along Trails!)
+  if (lowerNotes.includes('roadrider')) {
+    const horse = populateOrganicSdfHorse(root, {
+      coatHex: entity.styleTint ?? '#7C3E1D',
+      maneHex: '#24140B',
+      saddleHex: '#4B2816',
+      hasBlaze: true,
+      hasSock: true,
+      phase: 0.4,
+      showEquipment: true,
+      mode: 'pasture',
+    });
+    const rider = buildMiniVillagerFigure({
+      profileKeyOrSeed: `rpg_rider_${entity.id}`,
+      tunicColor: '#1E40AF',
+      hairColor: '#451A03',
+      hatColor: '#78350F',
+      seated: true,
+    });
+    rider.root.position.set(0, 1.24, -0.04);
+    root.add(rider.root);
+    root.userData.tetheredHorses = [
+      { headPivot: horse.headPivot, tailPivot: horse.tailPivot, phase: 0.4 },
+    ];
+    return root;
   }
 
   return null;
@@ -5794,7 +7710,7 @@ function getOrBuildOrganicSdfDogGeometry(
   });
 
   const evaluator = new SdfFieldEvaluator(prims, 0.055);
-  const sdfResult = polygonizeSdfToGeometry(evaluator, 7, 42, false);
+  const sdfResult = polygonizeSdfToGeometry(evaluator, 7, isIOSDevice() ? 28 : 42, false);
   sdfDogGeometryCache.set(key, sdfResult.geometry);
   return sdfResult.geometry;
 }

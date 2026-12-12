@@ -440,7 +440,7 @@ export const WorldGuideCard: React.FC<WorldGuideCardProps> = ({
       ref={cardRef}
       data-testid="world-guide-card"
       style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
-      className="pointer-events-auto absolute top-3 left-3 z-30 w-[340px] sm:w-[370px] rounded-3xl bg-gradient-to-b from-[#1B3827] to-[#112419] border-[3px] border-[#F3C454] text-[#F7F3E9] shadow-[inset_0_2px_0_rgba(255,255,255,0.22),0_8px_0_rgba(8,18,12,0.65),0_18px_36px_rgba(0,0,0,0.48)]"
+      className="pointer-events-auto absolute top-3 left-3 z-30 w-[340px] sm:w-[370px] max-w-[calc(100vw-24px)] rounded-3xl bg-gradient-to-b from-[#1B3827] to-[#112419] border-[3px] border-[#F3C454] text-[#F7F3E9] shadow-[inset_0_2px_0_rgba(255,255,255,0.22),0_8px_0_rgba(8,18,12,0.65),0_18px_36px_rgba(0,0,0,0.48)]"
     >
       {/* Draggable Header Strip */}
       <div
@@ -497,7 +497,7 @@ export const WorldGuideCard: React.FC<WorldGuideCardProps> = ({
               <button
                 type="button"
                 onClick={extraAction.onClick}
-                className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs transition-colors ${
+                className={`w-full min-h-[40px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl text-xs transition-colors ${
                   extraAction.variant === 'subtle'
                     ? 'bg-transparent hover:bg-white/5 text-[#DCE8DF] border border-white/20 dark:border-white/15 font-semibold'
                     : `${EMBOSSED_TAB_BASE} ${

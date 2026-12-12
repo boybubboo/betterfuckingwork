@@ -213,20 +213,23 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   const activeTimePreset = currentLevel ? detectTimeOfDayPreset(currentLevel) : 'noon';
   const hasBlockingPublishIssue = store.issues.some((i) => i.isBlocking);
+  const isMinimalDemoHud = Boolean(
+    currentLevel?.minimalPlayControlsOnly && currentLevel?.name !== 'Maplebrook Hollow'
+  );
 
   return (
     <div className="h-dvh min-h-0 flex flex-col bg-[#B7D0B2] dark:bg-[#0A160E] text-slate-900 dark:text-[#F4EFE4] overflow-hidden transition-colors">
       {/* Studio Header: Brand + Bold-Bordered Stage Tabs + Actions */}
       <Profiler id="EditorShell.Header" onRender={onEditorProfilerRender}>
-        <header className="shrink-0 bg-[#AFC9AA] dark:bg-[#0A160E] border-b-[3px] border-[#365B43] px-3 sm:px-4 py-3 sm:py-3.5 flex items-center justify-between gap-3 z-30 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-          {/* Left: Back + Studio Emblem + Project Title */}
+        <header className="shrink-0 bg-[#AFC9AA] dark:bg-[#0A160E] border-b-[3px] border-[#365B43] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:px-4 pt-[max(0.45rem,env(safe-area-inset-top))] pb-2 sm:py-3.5 flex items-center justify-between gap-2 sm:gap-3 z-30 overflow-hidden">
+          {/* Left: Always-Accessible Back + Studio Emblem */}
           <div className="flex items-center gap-2.5 shrink-0 min-w-0">
             <button
               type="button"
               onClick={() => store.closeProject()}
               title="Back to all games"
               aria-label="Back to all games"
-              className={`h-11 px-3 rounded-2xl inline-flex items-center gap-1.5 text-xs shrink-0 whitespace-nowrap ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
+              className={`h-10 sm:h-11 px-2.5 sm:px-3 rounded-2xl inline-flex items-center gap-1.5 text-xs shrink-0 whitespace-nowrap ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}
             >
               <ChevronLeft size={16} strokeWidth={2.6} />
               <span className="hidden 2xl:inline">Games</span>
@@ -247,169 +250,171 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
           </div>
 
-          {/* Center: Large Prominent Bold-Bordered Major Stage Tabs + Create */}
-          <nav
-            aria-label="Editor Stages"
-            className="flex items-center justify-center gap-2 sm:gap-2.5 shrink-0"
-          >
-            {STAGE_TABS.map((tab) => {
-              const active = store.selectedTab === tab.id;
-              const DrawnIcon = tab.DrawnIcon;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => store.setSelectedTab(tab.id)}
-                  className={`h-[68px] sm:h-[76px] min-w-[74px] sm:min-w-[88px] px-3 sm:px-4 rounded-2xl flex flex-col items-center justify-center gap-1 text-center shrink-0 whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
-                    active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-                  }`}
-                >
-                  <DrawnIcon
-                    size={26}
-                    className={active ? 'text-[#171C18] shrink-0' : 'text-[#D99B26] dark:text-[#F3C454] shrink-0'}
-                  />
-                  <span
-                    className={`text-xs sm:text-[13px] leading-none ${
-                      active ? 'uppercase font-black tracking-wider' : 'font-extrabold tracking-tight'
+          {/* Center Scrollable Strip: Stage Tabs + Create + Utility Buttons (All Reachable on iPhone) */}
+          <div className="flex-1 min-w-0 flex items-center lg:justify-between gap-2 overflow-x-auto overflow-y-hidden py-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+            <nav
+              aria-label="Editor Stages"
+              className="flex items-center justify-start lg:justify-center lg:mx-auto gap-1.5 sm:gap-2.5 shrink-0"
+            >
+              {STAGE_TABS.map((tab) => {
+                const active = store.selectedTab === tab.id;
+                const DrawnIcon = tab.DrawnIcon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => store.setSelectedTab(tab.id)}
+                    className={`h-[52px] sm:h-[68px] lg:h-[76px] min-w-[60px] sm:min-w-[74px] lg:min-w-[88px] px-2.5 sm:px-3.5 lg:px-4 rounded-2xl flex flex-col items-center justify-center gap-0.5 sm:gap-1 text-center shrink-0 whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+                      active ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
                     }`}
                   >
-                    {tab.title}
+                    <DrawnIcon
+                      size={22}
+                      className={active ? 'text-[#171C18] shrink-0' : 'text-[#D99B26] dark:text-[#F3C454] shrink-0'}
+                    />
+                    <span
+                      className={`text-[11px] sm:text-xs lg:text-[13px] leading-none ${
+                        active ? 'uppercase font-black tracking-wider' : 'font-extrabold tracking-tight'
+                      }`}
+                    >
+                      {tab.title}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {/* Create Studio Dropdown (Prominent Major Tab) */}
+              <div className="relative">
+                <button
+                  ref={createButtonRef}
+                  type="button"
+                  aria-expanded={createMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => {
+                    const next = !createMenuOpen;
+                    if (next) {
+                      setCreateMenuPos(computeMenuPos(createButtonRef.current, 272));
+                    }
+                    setCreateMenuOpen(next);
+                    setSettingsMenuOpen(false);
+                  }}
+                  title="Open Maker Studios"
+                  className={`h-[52px] sm:h-[68px] lg:h-[76px] min-w-[64px] sm:min-w-[74px] lg:min-w-[88px] px-2.5 sm:px-3.5 lg:px-4 rounded-2xl flex flex-col items-center justify-center gap-0.5 sm:gap-1 text-center whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
+                    createMenuOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                  }`}
+                >
+                  <Wand2 size={21} className={createMenuOpen ? 'text-[#171C18]' : 'text-[#D99B26] dark:text-[#F3C454]'} />
+                  <span className="inline-flex items-center gap-0.5 sm:gap-1 text-[11px] sm:text-xs lg:text-[13px] leading-none">
+                    <span>Create</span>
+                    <ChevronDown size={11} />
                   </span>
                 </button>
-              );
-            })}
+              </div>
+            </nav>
 
-            {/* Create Studio Dropdown (Prominent Major Tab) */}
-            <div className="relative">
+            {/* Studio Utility Tools (Scrollable with tabs on iPhone so none are lost, right-aligned on desktop) */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 pr-0.5">
+              {/* AI Helper */}
               <button
-                ref={createButtonRef}
                 type="button"
-                aria-expanded={createMenuOpen}
-                aria-haspopup="menu"
-                onClick={() => {
-                  const next = !createMenuOpen;
-                  if (next) {
-                    setCreateMenuPos(computeMenuPos(createButtonRef.current, 272));
-                  }
-                  setCreateMenuOpen(next);
-                  setSettingsMenuOpen(false);
-                }}
-                title="Open Maker Studios"
-                className={`h-[68px] sm:h-[76px] min-w-[74px] sm:min-w-[88px] px-3 sm:px-4 rounded-2xl flex flex-col items-center justify-center gap-1 text-center whitespace-nowrap ${EMBOSSED_TAB_BASE} ${
-                  createMenuOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                onClick={() => toggleContextualAiPanel()}
+                title="AI Helper"
+                aria-label="Toggle AI Helper"
+                aria-pressed={aiPanelState.isOpen}
+                className={`h-10 inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-2xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                  aiPanelState.isOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
                 }`}
               >
-                <Wand2 size={24} className={createMenuOpen ? 'text-[#171C18]' : 'text-[#D99B26] dark:text-[#F3C454]'} />
-                <span className="inline-flex items-center gap-1 text-xs sm:text-[13px] leading-none">
-                  <span>Create</span>
-                  <ChevronDown size={12} />
-                </span>
+                <Sparkles size={15} className={aiPanelState.isOpen ? 'text-[#171C18]' : 'text-[#D99B26] dark:text-[#F3C454]'} />
+                <span className="hidden xl:inline">AI</span>
               </button>
-            </div>
-          </nav>
 
-          {/* Right: Bold-Bordered Tools & Play CTA */}
-          <div className="flex items-center gap-2 shrink-0">
-            {/* AI Helper */}
-            <button
-              type="button"
-              onClick={() => toggleContextualAiPanel()}
-              title="AI Helper"
-              aria-label="Toggle AI Helper"
-              aria-pressed={aiPanelState.isOpen}
-              className={`h-10 inline-flex items-center gap-1.5 px-3 rounded-2xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                aiPanelState.isOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
-              }`}
-            >
-              <Sparkles size={15} className={aiPanelState.isOpen ? 'text-[#171C18]' : 'text-[#D99B26] dark:text-[#F3C454]'} />
-              <span className="hidden xl:inline">AI</span>
-            </button>
+              {/* Undo / Redo Group */}
+              <div className={`inline-flex items-center h-10 rounded-2xl p-0.5 shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}>
+                <button
+                  type="button"
+                  disabled={!store.canUndo}
+                  onClick={() => store.undo()}
+                  title={store.canUndo ? `Undo ${store.undoLabel}` : 'Undo'}
+                  aria-label="Undo"
+                  className="w-8 h-full rounded-xl flex items-center justify-center disabled:opacity-35 text-slate-700 dark:text-[#E5E0D3] hover:bg-white dark:hover:bg-[#23352B] transition-colors"
+                >
+                  <Undo2 size={15} />
+                </button>
+                <button
+                  type="button"
+                  disabled={!store.canRedo}
+                  onClick={() => store.redo()}
+                  title="Redo"
+                  aria-label="Redo"
+                  className="w-8 h-full rounded-xl flex items-center justify-center disabled:opacity-35 text-slate-700 dark:text-[#E5E0D3] hover:bg-white dark:hover:bg-[#23352B] transition-colors"
+                >
+                  <Redo2 size={15} />
+                </button>
+              </div>
 
-            {/* Undo / Redo Group */}
-            <div className={`hidden sm:inline-flex items-center h-10 rounded-2xl p-0.5 shrink-0 ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_DARK}`}>
+              {/* Settings & Project Menu */}
+              <div className="relative">
+                <button
+                  ref={settingsButtonRef}
+                  type="button"
+                  onClick={() => {
+                    const next = !settingsMenuOpen;
+                    if (next) {
+                      setSettingsMenuPos(computeMenuPos(settingsButtonRef.current, 288));
+                    }
+                    setSettingsMenuOpen(next);
+                    setCreateMenuOpen(false);
+                  }}
+                  aria-expanded={settingsMenuOpen}
+                  aria-haspopup="menu"
+                  title="Studio Settings, Theme, Hints & Project Tools"
+                  className={`h-10 inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-2xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                    settingsMenuOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                  }`}
+                >
+                  <Settings size={15} />
+                  <span className="hidden 2xl:inline">Settings</span>
+                </button>
+              </div>
+
+              {/* Publish */}
               <button
                 type="button"
-                disabled={!store.canUndo}
-                onClick={() => store.undo()}
-                title={store.canUndo ? `Undo ${store.undoLabel}` : 'Undo'}
-                aria-label="Undo"
-                className="w-8 h-full rounded-xl flex items-center justify-center disabled:opacity-35 text-slate-700 dark:text-[#E5E0D3] hover:bg-white dark:hover:bg-[#23352B] transition-colors"
-              >
-                <Undo2 size={15} />
-              </button>
-              <button
-                type="button"
-                disabled={!store.canRedo}
-                onClick={() => store.redo()}
-                title="Redo"
-                aria-label="Redo"
-                className="w-8 h-full rounded-xl flex items-center justify-center disabled:opacity-35 text-slate-700 dark:text-[#E5E0D3] hover:bg-white dark:hover:bg-[#23352B] transition-colors"
-              >
-                <Redo2 size={15} />
-              </button>
-            </div>
-
-            {/* Settings & Project Menu */}
-            <div className="relative">
-              <button
-                ref={settingsButtonRef}
-                type="button"
-                onClick={() => {
-                  const next = !settingsMenuOpen;
-                  if (next) {
-                    setSettingsMenuPos(computeMenuPos(settingsButtonRef.current, 288));
-                  }
-                  setSettingsMenuOpen(next);
-                  setCreateMenuOpen(false);
-                }}
-                aria-expanded={settingsMenuOpen}
-                aria-haspopup="menu"
-                title="Studio Settings, Theme, Hints & Project Tools"
-                className={`h-10 inline-flex items-center gap-1.5 px-3 rounded-2xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                  settingsMenuOpen ? EMBOSSED_TAB_YELLOW : EMBOSSED_TAB_DARK
+                onClick={() => store.setShowingPublish(true)}
+                title="Publish & Share Game"
+                className={`relative h-10 inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-2xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
+                  store.showingPublish ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
                 }`}
               >
-                <Settings size={15} />
-                <span className="hidden 2xl:inline">Settings</span>
-              </button>
-            </div>
-
-            {/* Publish */}
-            <button
-              type="button"
-              onClick={() => store.setShowingPublish(true)}
-              title="Publish & Share Game"
-              className={`relative h-10 inline-flex items-center gap-1.5 px-3 rounded-2xl text-xs whitespace-nowrap shrink-0 ${EMBOSSED_TAB_BASE} ${
-                store.showingPublish ? EMBOSSED_TAB_GREEN : EMBOSSED_TAB_DARK
-              }`}
-            >
-              <MakerIcon
-                symbol="paperplane.fill"
-                size={14}
-                color={store.showingPublish ? '#FFFFFF' : '#2BB673'}
-              />
-              <span className="hidden xl:inline">Share</span>
-              {hasBlockingPublishIssue && !store.showingPublish && (
-                <span
-                  aria-hidden="true"
-                  className="w-2 h-2 rounded-full bg-[#F3C454]"
+                <MakerIcon
+                  symbol="paperplane.fill"
+                  size={14}
+                  color={store.showingPublish ? '#FFFFFF' : '#2BB673'}
                 />
-              )}
-            </button>
-
-            {/* Play CTA */}
-            <button
-              type="button"
-              onClick={() => {
-                store.setPlayFromPoint(null);
-                store.setIsPlaying(true);
-              }}
-              className={`h-[68px] sm:h-[76px] inline-flex flex-col items-center justify-center gap-1 px-5 rounded-2xl text-xs sm:text-sm shrink-0 whitespace-nowrap ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
-            >
-              <DrawnRocketPlayIcon size={24} />
-              <span className="leading-none">Play!</span>
-            </button>
+                <span className="hidden xl:inline">Share</span>
+                {hasBlockingPublishIssue && !store.showingPublish && (
+                  <span
+                    aria-hidden="true"
+                    className="w-2 h-2 rounded-full bg-[#F3C454]"
+                  />
+                )}
+              </button>
+            </div>
           </div>
+
+          {/* Right Pinned Play CTA: ALWAYS visible & tappable on iPhone Portrait, Landscape, Tablet & Desktop */}
+          <button
+            type="button"
+            onClick={() => {
+              store.setPlayFromPoint(null);
+              store.setIsPlaying(true);
+            }}
+            className={`h-[52px] sm:h-[68px] lg:h-[76px] inline-flex flex-col items-center justify-center gap-0.5 sm:gap-1 px-3.5 sm:px-5 rounded-2xl text-xs sm:text-sm shrink-0 whitespace-nowrap ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW}`}
+          >
+            <DrawnRocketPlayIcon size={22} />
+            <span className="leading-none">Play!</span>
+          </button>
         </header>
       </Profiler>
 
@@ -478,8 +483,11 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                 Icon: Box,
                 color: '#F59E0B',
                 action: () => {
+                  const targetLvlId = currentLevel?.id ?? store.selectedLevelID ?? 'level';
                   store.setSelectedTab('world');
-                  store.setWorldEditorScope('level');
+                  if (store.worldEditorScope === 'worldMap') {
+                    store.enterWorldEditorScope(targetLvlId);
+                  }
                   store.setWorldViewMode('3d');
                   store.setActiveWorldDomain('buildings');
                   store.setWorldTool('add');
@@ -494,6 +502,24 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                   role="menuitem"
                   onClick={() => {
                     setCreateMenuOpen(false);
+                    store.setShowingFxLibrary(false);
+                    store.setShowingAtmosphereDrawer(false);
+                    store.setShowingPostFx(false);
+                    store.setShowingSkybox(false);
+                    store.setShowingTextureStudio(false);
+                    store.setShowingTerrainEditor(false);
+                    store.setVertexPaintTarget(null);
+                    store.setShowingIdeas(false);
+                    store.setShowingAssetVault(false);
+                    store.setShowingPresets(false);
+                    store.setShowingPublish(false);
+                    store.setShowingDirector(false);
+                    store.setAttributeModifierTarget(null);
+                    store.setTreeMakerOpen(false);
+                    store.setObjectMakerOpen(false);
+                    store.setPlantMakerOpen(false);
+                    store.setCharacterMakerOpen(false);
+                    store.setMonsterMakerOpen(false);
                     item.action();
                   }}
                   className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left hover:bg-[#E4EFE2] dark:hover:bg-[#243C2E] transition-colors"
@@ -525,8 +551,11 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                 Icon: Sparkles,
                 color: '#F59E0B',
                 action: () => {
+                  const targetLvlId = currentLevel?.id ?? store.selectedLevelID ?? 'level';
                   store.setSelectedTab('world');
-                  store.setWorldEditorScope('level');
+                  if (store.worldEditorScope === 'worldMap') {
+                    store.enterWorldEditorScope(targetLvlId);
+                  }
                   store.setWorldViewMode('3d');
                   store.setActiveWorldDomain('particleFx');
                   store.setShowingFxLibrary(true);
@@ -587,6 +616,24 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                   role="menuitem"
                   onClick={() => {
                     setCreateMenuOpen(false);
+                    store.setShowingFxLibrary(false);
+                    store.setShowingAtmosphereDrawer(false);
+                    store.setShowingPostFx(false);
+                    store.setShowingSkybox(false);
+                    store.setShowingTextureStudio(false);
+                    store.setShowingTerrainEditor(false);
+                    store.setVertexPaintTarget(null);
+                    store.setShowingIdeas(false);
+                    store.setShowingAssetVault(false);
+                    store.setShowingPresets(false);
+                    store.setShowingPublish(false);
+                    store.setShowingDirector(false);
+                    store.setAttributeModifierTarget(null);
+                    store.setTreeMakerOpen(false);
+                    store.setObjectMakerOpen(false);
+                    store.setPlantMakerOpen(false);
+                    store.setCharacterMakerOpen(false);
+                    store.setMonsterMakerOpen(false);
                     item.action();
                   }}
                   className="w-full px-3.5 py-1.5 flex items-center gap-2.5 text-left text-xs font-bold hover:bg-[#E4EFE2] dark:hover:bg-[#243C2E] transition-colors"
@@ -730,18 +777,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
         </>
       )}
 
-      {/* Floating Mobile Play Button for iPhone & Narrow Viewports */}
-      <button
-        type="button"
-        onClick={() => {
-          store.setPlayFromPoint(null);
-          store.setIsPlaying(true);
-        }}
-        className={`sm:hidden fixed bottom-5 right-5 z-50 h-14 px-5 rounded-2xl flex items-center gap-2 text-sm font-black text-[#171C18] ${EMBOSSED_TAB_BASE} ${EMBOSSED_TAB_YELLOW} shadow-[0_8px_0_rgba(10,20,14,0.45)]`}
-      >
-        <DrawnRocketPlayIcon size={22} />
-        <span>Play!</span>
-      </button>
+      {/* Floating Mobile Play Button hidden because Play! is permanently pinned in header on all viewports */}
 
       {/* Main Stage */}
       <Profiler id={`EditorShell.Stage.${store.selectedTab}`} onRender={onEditorProfilerRender}>
@@ -889,7 +925,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
             />
           )}
 
-        {store.isPlaying && <PersistentMinimapHUD store={store} />}
+        {store.isPlaying && !isMinimalDemoHud && <PersistentMinimapHUD store={store} />}
       </Profiler>
 
       {store.isPlaying && (

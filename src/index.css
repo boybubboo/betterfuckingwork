@@ -11,6 +11,8 @@
 @layer base {
   html {
     color-scheme: light;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
   }
 
   html.dark {
@@ -20,6 +22,7 @@
   body {
     font-family: var(--font-sans);
     margin: 0;
+    overscroll-behavior: none;
   }
 
   h1, h2, h3, .font-display {
@@ -28,6 +31,9 @@
 
   button, [role="button"] {
     cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    touch-action: manipulation;
   }
 }
 

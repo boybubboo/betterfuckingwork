@@ -97,9 +97,9 @@ export function computeEffectivePixelRatio(
     ? 1
     : Math.min(window.devicePixelRatio || 1, resolutionScale <= 1 ? 1.25 : 1.5);
   let targetPr = rawDpr * (isIOS ? Math.min(resolutionScale, 1) : resolutionScale);
-  // Cap total rasterized pixel count around ~1.05M pixels on desktop (850k on iOS) when scale <= 1 for locked 60 FPS
+  // Cap total rasterized pixel count around ~1.05M pixels on desktop (560k on iOS) when scale <= 1 for locked 60 FPS & mobile GPU stability
   if (resolutionScale <= 1 || isIOS) {
-    const maxPixels = isIOS ? 850_000 : 1_050_000;
+    const maxPixels = isIOS ? 560_000 : 1_050_000;
     const area = Math.max(1, width * height);
     const maxBudgetPr = Math.sqrt(maxPixels / area);
     targetPr = Math.min(targetPr, Math.max(isIOS ? 0.65 : 0.72, maxBudgetPr));
@@ -109,11 +109,14 @@ export function computeEffectivePixelRatio(
 
 export function createMakerRenderer(isSoftwareGl: boolean, forceWebGL = false): WebGPURenderer {
   const isIOS = isIOSDevice();
+  // On iOS Safari/WebKit, WebGPU consumes significantly more Metal/pipeline VRAM and triggers GPU-process Jetsam kills
+  // on large open-world scenes; WebGPURenderer's WebGL2 backend runs all TSL node shaders cleanly with lower memory footprint.
+  const effectiveForceWebGL = forceWebGL || isIOS;
   const useAntialias = !isSoftwareGl && !isIOS;
   let canvas: HTMLCanvasElement | undefined;
   let glContext: WebGL2RenderingContext | undefined;
 
-  if (forceWebGL && typeof document !== 'undefined') {
+  if (effectiveForceWebGL && typeof document !== 'undefined') {
     canvas = document.createElement('canvas');
     const { gl } = createHardwareWebGL2Context(canvas, {
       antialias: useAntialias,
@@ -132,7 +135,7 @@ export function createMakerRenderer(isSoftwareGl: boolean, forceWebGL = false): 
     context: glContext,
     antialias: useAntialias,
     powerPreference: 'high-performance',
-    forceWebGL,
+    forceWebGL: effectiveForceWebGL,
   });
   initBvhAcceleration();
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -708,6 +711,7 @@ const ATMO_TIME_STOPS: {
   { h: 5, zen: '#162044', mid: '#443B64', hor: '#7A546D', sun: '#FFA97A', sInt: 0.88, hSky: '#6C5E96', hGnd: '#2A2740', hInt: 0.58, envInt: 0.22, glow: 0.55 },
   { h: 6.5, zen: '#2D4E88', mid: '#B5727A', hor: '#F2A36F', sun: '#FFC188', sInt: 1.32, hSky: '#D2A6A0', hGnd: '#4A3B36', hInt: 0.64, envInt: 0.29, glow: 0.88 },
   { h: 12, zen: '#3674BA', mid: '#6CA5DA', hor: '#93C4E8', sun: '#FFF1D8', sInt: 1.58, hSky: '#A8D2F0', hGnd: '#4E663C', hInt: 0.68, envInt: 0.4, glow: 0.3 },
+  { h: 16.2, zen: '#2C6CB5', mid: '#63A5DC', hor: '#A8D4F0', sun: '#FFF0D4', sInt: 1.66, hSky: '#8ECAE6', hGnd: '#4A5D3F', hInt: 0.76, envInt: 0.38, glow: 0.56 },
   { h: 17.8, zen: '#34466E', mid: '#A66E64', hor: '#D88E5A', sun: '#FFA95C', sInt: 1.48, hSky: '#988DB2', hGnd: '#3E3026', hInt: 0.62, envInt: 0.26, glow: 0.92 },
   { h: 19.5, zen: '#162148', mid: '#3A345D', hor: '#5E4668', sun: '#B9CCFF', sInt: 0.94, hSky: '#464F8C', hGnd: '#20223A', hInt: 0.57, envInt: 0.22, glow: 0.38 },
   { h: 24, zen: '#090F26', mid: '#132042', hor: '#1A2950', sun: '#B4CEFF', sInt: 0.96, hSky: '#394E8C', hGnd: '#192036', hInt: 0.58, envInt: 0.22, glow: 0.04 },

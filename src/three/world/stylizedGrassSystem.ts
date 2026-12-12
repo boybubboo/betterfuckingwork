@@ -1843,7 +1843,11 @@ export class StylizedGrassSystem {
     this.excludeRects = opts.excludeRects;
 
     const resolved = resolveGrassConfig(opts.config);
-    if ((opts.isSoftwareGl || isIOSDevice()) && resolved.quality !== 'off') {
+    const isIOS = isIOSDevice();
+    if (isIOS && resolved.quality !== 'off') {
+      resolved.quality = 'light';
+      resolved.viewDistance = Math.min(resolved.viewDistance, 38);
+    } else if (opts.isSoftwareGl && resolved.quality !== 'off') {
       if (resolved.quality === 'ultra') {
         resolved.quality = 'dense';
       }

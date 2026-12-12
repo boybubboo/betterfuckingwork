@@ -481,7 +481,10 @@ export type TerrainBrush =
   | 'scatterRock'
   | 'scatterFlower'
   | 'scatterPlant'
-  | 'scatterCustom';
+  | 'scatterCustom'
+  | 'paintVines'
+  | 'paintRoots'
+  | 'eraseVines';
 
 export type TerrainBrushFalloff = 'smooth' | 'dome' | 'peak' | 'plateau';
 
@@ -612,6 +615,33 @@ export interface TreeScatterBrushConfig {
   gnarl: number;
 }
 
+export type SurfaceVineKind = 'leafyVine' | 'hangingIvy' | 'gnarledRoot' | 'mossyRoot';
+
+export interface SurfaceVineStroke {
+  id: string;
+  kind: SurfaceVineKind;
+  /** World-space 3D surface sample points [x, y, z] */
+  points: Array<[number, number, number]>;
+  /** World-space surface normals [nx, ny, nz] at each sample point */
+  normals: Array<[number, number, number]>;
+  /** Base stem/root radius in meters */
+  radius: number;
+  /** 0..1.5 foliage density multiplier */
+  leafDensity: number;
+  /** 0..3.5 meters maximum downward drape for cascading hanging vines */
+  hangLength: number;
+  /** Deterministic RNG seed for branching rootlets, leaf curl & berries */
+  seed: number;
+}
+
+export interface SurfaceVineBrushConfig {
+  vineStyle: 'leafyVine' | 'hangingIvy';
+  rootStyle: 'gnarledRoot' | 'mossyRoot';
+  thickness: number;
+  leafDensity: number;
+  hangLength: number;
+}
+
 export interface FloraScatterSettings {
   rocks: RockScatterStyleConfig;
   trees: TreeScatterBrushConfig;
@@ -623,6 +653,7 @@ export interface FloraScatterSettings {
   plantEnabledSlots?: [boolean, boolean, boolean, boolean];
   plantPaintAll: boolean;
   activePlantSlot: number;
+  surfaceVineBrush?: SurfaceVineBrushConfig;
 }
 
 export interface TerrainBrushOptions {
@@ -1146,6 +1177,8 @@ export interface TerrainData {
   selectedTextureBaselinePaintedMask?: number[];
   /** Per-texture tactile material, brush edge style, tick boxes & selection altitude settings */
   texturePaletteSettings?: TerrainTexturePaletteSettings;
+  /** Hand-painted 3D vines & gnarled roots clinging to terrain, cave rocks, walls, and buildings */
+  surfaceVines?: SurfaceVineStroke[];
   /** True when created from scratch or synced from WorldMapData (removes circular shore cutoff) */
   freeformWorld?: boolean;
   /** Half-extent in meters for Lands larger than the default 156m island window */
@@ -1734,6 +1767,8 @@ export interface GameLevel {
   stormIntensity?: number; // 0..1 thunderhead darkness & billowing (default 0.85)
   stormLightning?: boolean; // soft periodic cloud-internal sheet lightning glow
   cameraMode?: CameraMode;
+  /** When true, Play Mode hides all bars/minimap/top shortcuts and shows only joystick, action buttons & inventory button */
+  minimalPlayControlsOnly?: boolean;
   fog: number;
   hasStart: boolean;
   hasPortal: boolean;

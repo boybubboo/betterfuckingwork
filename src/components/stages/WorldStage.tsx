@@ -1044,6 +1044,9 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         'scatterFlower',
         'scatterPlant',
         'scatterCustom',
+        'paintVines',
+        'paintRoots',
+        'eraseVines',
       ]);
       if (!floraSet.has(brush)) setBrush('scatterTree');
     }
@@ -2899,11 +2902,27 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   // Keep worldBuildStep in sync when user enters a Land (e.g. double-clicking in 2D Atlas)
   const prevScopeRef = useRef(store.worldEditorScope);
+  const skipNextScopeResetRef = useRef(false);
   useEffect(() => {
     const prev = prevScopeRef.current;
     prevScopeRef.current = store.worldEditorScope;
     if (envType !== 'openWorld') return;
     if (prev === 'worldMap' && store.worldEditorScope !== 'worldMap') {
+      if (skipNextScopeResetRef.current) {
+        skipNextScopeResetRef.current = false;
+        return;
+      }
+      if (
+        store.showingFxLibrary ||
+        store.activeWorldDomain === 'buildings' ||
+        store.activeWorldDomain === 'particleFx'
+      ) {
+        setWorldBuildStep('populateLand');
+        store.setWorldViewMode('3d');
+        setRailPanelMode('inspector');
+        setRightSheetOpen(true);
+        return;
+      }
       setWorldBuildStep('shapeLand');
       store.setWorldViewMode('3d');
       selectWorldDomain('mountains');
@@ -2920,24 +2939,30 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   // Auto-advance to 3D level populateLand whenever an entity/building/FX domain or FX library dock is opened
   useEffect(() => {
     if (store.showingFxLibrary) {
-      if (store.worldEditorScope !== 'level') store.setWorldEditorScope('level');
+      if (envType === 'openWorld' && store.worldEditorScope === 'worldMap') {
+        store.enterWorldEditorScope(currentLevel.id);
+      }
       if (store.worldViewMode !== '3d') store.setWorldViewMode('3d');
       setWorldBuildStep('populateLand');
+      setRailPanelMode('inspector');
       setRightSheetOpen(true);
     }
-  }, [store.showingFxLibrary, store.worldEditorScope, store.worldViewMode, store]);
+  }, [store.showingFxLibrary, store.worldEditorScope, store.worldViewMode, envType, currentLevel.id, store]);
 
   useEffect(() => {
     if (store.activeWorldDomain === 'buildings' || store.activeWorldDomain === 'particleFx') {
-      if (store.worldEditorScope !== 'level') store.setWorldEditorScope('level');
+      if (envType === 'openWorld' && store.worldEditorScope === 'worldMap') {
+        store.enterWorldEditorScope(currentLevel.id);
+      }
       if (store.worldViewMode !== '3d') store.setWorldViewMode('3d');
       setWorldBuildStep('populateLand');
+      setRailPanelMode('inspector');
       setRightSheetOpen(true);
-      if (store.activeWorldDomain === 'particleFx') {
+      if (store.activeWorldDomain === 'particleFx' && !store.showingFxLibrary) {
         store.setShowingFxLibrary(true);
       }
     }
-  }, [store.activeWorldDomain, store.worldEditorScope, store.worldViewMode, store]);
+  }, [store.activeWorldDomain, store.worldEditorScope, store.worldViewMode, envType, currentLevel.id, store]);
 
   // Arm Paint Land brush automatically on initial entry into Step 1
   const didInitStep1BrushRef = useRef(false);
@@ -3043,13 +3068,15 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   };
 
   const handleLoadDemoWorld = () => {
+    skipNextScopeResetRef.current = true;
     store.loadDemoFloatingIslandWorld();
-    store.setWorldViewMode('2d');
-    setWorldBuildStep('paintWorld');
+    store.setWorldViewMode('3d');
+    setWorldBuildStep('populateLand');
     setHasPaintedInStep1(true);
     setHasUsedOceanInStep1(false);
-    setHasCustomizedLandInStep2(false);
-    activateWorldMapBrush('terrain');
+    setHasCustomizedLandInStep2(true);
+    setHasShapedLandInStep3(true);
+    setRailPanelMode('inspector');
     setRightSheetOpen(true);
   };
 
@@ -3674,6 +3701,8 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 );
               }}
               onCommitCaveStroke={(stroke) => store.commitCaveStroke(stroke)}
+              onCommitSurfaceVineStroke={(stroke) => store.addSurfaceVineStroke(stroke)}
+              onEraseSurfaceVinesAt={(pt, rad, rec) => store.eraseSurfaceVinesAt(pt, rad, rec)}
               fxBurstSignal={fxBurstSignal}
               fxPaused={store.isPlaying}
               draggingFxTemplate={
@@ -3824,7 +3853,7 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         style={{ left: worldViewportInsets.left, right: worldViewportInsets.right }}
       >
         <div
-          className={`pointer-events-auto inline-flex items-center gap-2 px-3 py-2 rounded-2xl max-w-full ${SKEUO_CHROME_BAR}`}
+          className={`pointer-events-auto inline-flex items-center gap-2 px-3 py-2 rounded-2xl max-w-full overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden ${SKEUO_CHROME_BAR}`}
         >
           {/* STEP 1: PAINT YOUR WORLD */}
           {effectiveBuildStep === 'paintWorld' && (
@@ -4140,9 +4169,9 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           effectiveBuildStep === 'paintWorld'
             ? {
                 label: 'Load Demo World',
-                hoverTitle: 'Load Unpopulated Demo World',
+                hoverTitle: 'Load Autumn Medieval Demo Village',
                 hoverDescription:
-                  'Loads the sculpted **Floating Island Sanctuary** landmass with mountains, lakes, and forests — completely **unpopulated** so you can make it your own!',
+                  'Loads **Maplebrook Hollow** — a peaceful autumn medieval village with two-story walk-in shops, blacksmith forge, tavern, bakery, apothecary, animals, crossroads signposts, and forest glade.',
                 icon: <DrawnWorldIcon size={13} className="opacity-75" />,
                 variant: 'subtle',
                 onClick: handleLoadDemoWorld,

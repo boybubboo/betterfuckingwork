@@ -33,6 +33,8 @@ import {
   createInitialTerrain,
   DrivingWaypoints,
   fromMountainCaveLocal,
+  getTerrainRadius,
+  IslandRiver,
   IslandTerrain,
   levelWorldToBoard,
   sampleTerrainHeight,
@@ -442,6 +444,1146 @@ export function buildUnpopulatedFloatingIslandLevel(id?: string): GameLevel {
   skyIsland.objectives = [];
   skyIsland.entities = [];
   return skyIsland;
+}
+
+export function buildMedievalDemoVillageLevel(id = uid()): GameLevel {
+  const worldR = 640;
+  const demo = createBlankLevel('Maplebrook Hollow', 'meadow', 'openWorld');
+  demo.id = id;
+  demo.worldRadius = worldR;
+  demo.cameraMode = 'front';
+  demo.sky = 'golden';
+  demo.sunAngle = 38;
+  demo.timeOfDay = 16.35;
+  demo.autoCycleTime = false;
+  demo.dayCycleSpeed = 0.012;
+  demo.season = 'fall';
+  demo.autoCycleSeasons = false;
+  demo.seasonDurationSec = 1800;
+  demo.fog = 0.14;
+  demo.weather = 'none';
+  demo.cloudDensity = 0.78;
+  demo.cloudSoftness = 0.85;
+  demo.vistaHeightFog = 1.1;
+  demo.volumetricFogEnabled = true;
+  demo.volumetricFogDensity = 0.82;
+  demo.volumetricFogHeight = 2.4;
+  demo.volumetricFogSoftness = 9.0;
+  demo.godRaysEnabled = true;
+  demo.godRaysIntensity = 0.48;
+  demo.atmosphericDust = 0.72;
+  demo.visualStyle = 'softFantasy';
+  demo.vistaPreset = 'coastalArchipelago';
+  demo.vistaDensity = 1.25;
+  demo.vistaTreeDensity = 1.45;
+  demo.grass = {
+    enabled: true,
+    presetId: 'lawn',
+    quality: 'lush',
+    grassCoverage: 1.18,
+    viewDistance: 78,
+    bladeHeight: 0.48,
+    bladeWidth: 0.028,
+    windWaveStrength: 1.05,
+    tipGlow: 0.76,
+    interactiveParting: true,
+    primaryColor: '#7E8F34',
+    secondaryColor: '#D68A38',
+    mixNoiseScale: 1.0,
+    carexMix: 0.38,
+    tuftClumpiness: 0.58,
+  };
+  demo.terrain = createFloatingIslandTerrain();
+  demo.terrain.tallGrassPatchColor = '#BA863B';
+  demo.audio = defaultLevelAudio('adventure');
+  demo.startPoint = levelWorldToBoard(demo, -106, 84);
+  demo.startRotation = 113;
+  demo.portalPoint = levelWorldToBoard(demo, 86, -242);
+
+  const terrain = demo.terrain;
+  const toBoard = (wx: number, wz: number) => levelWorldToBoard(demo, wx, wz);
+
+  // Deterministic pseudo-random helper for organic village ground, cobble patches & weeds
+  const townHash = (x: number, z: number): number => {
+    const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453123;
+    return s - Math.floor(s);
+  };
+  const quintic = (t: number): number => {
+    const c = Math.max(0, Math.min(1, t));
+    return c * c * c * (c * (c * 6 - 15) + 10);
+  };
+
+  // Smoothly flatten a dry, level building lot into terrain.heights so NO building ever embeds into a hillside or floats!
+  const flattenBuildingPad = (
+    wx: number,
+    wz: number,
+    halfW: number,
+    halfD: number,
+    fixedTargetH?: number
+  ): number => {
+    const size = terrain.size;
+    const width = size + 1;
+    const radius = getTerrainRadius(terrain);
+    const step = (2 * radius) / size;
+    const invStep = 1 / step;
+    const heights = terrain.heights;
+
+    // Determine clean dry pad elevation from footprint samples
+    const samples: number[] = [];
+    for (let ix = -1; ix <= 1; ix++) {
+      for (let iz = -1; iz <= 1; iz++) {
+        samples.push(sampleTerrainHeight(terrain, wx + ix * halfW, wz + iz * halfD));
+      }
+    }
+    samples.sort((a, b) => a - b);
+    const medianH = samples[Math.floor(samples.length * 0.5)] ?? 1.4;
+    const targetH = Math.max(
+      IslandTerrain.waterLevel + 1.4,
+      fixedTargetH !== undefined ? fixedTargetH : medianH
+    );
+
+    const flatR = Math.hypot(halfW, halfD) + 2.8;
+    const blendR = flatR + 10.5;
+    const blendSq = blendR * blendR;
+    const r0 = Math.max(0, Math.floor((wz - blendR + radius) * invStep));
+    const r1 = Math.min(size, Math.ceil((wz + blendR + radius) * invStep));
+    const c0 = Math.max(0, Math.floor((wx - blendR + radius) * invStep));
+    const c1 = Math.min(size, Math.ceil((wx + blendR + radius) * invStep));
+
+    for (let row = r0; row <= r1; row++) {
+      const vz = -radius + row * step;
+      const dz = vz - wz;
+      const dzSq = dz * dz;
+      const rowOff = row * width;
+      for (let col = c0; col <= c1; col++) {
+        const vx = -radius + col * step;
+        const dx = vx - wx;
+        const dSq = dx * dx + dzSq;
+        if (dSq > blendSq) continue;
+        const rDist = IslandRiver.distanceTo(vx, vz);
+        if (rDist < 7.8) continue;
+        const riverFade = rDist < 11.0 ? quintic((rDist - 7.8) / 3.2) : 1.0;
+        const d = Math.sqrt(dSq);
+        const idx = rowOff + col;
+        if (d <= flatR) {
+          heights[idx] = targetH * riverFade + heights[idx] * (1 - riverFade);
+        } else {
+          const s = quintic((d - flatR) / Math.max(0.01, blendR - flatR));
+          const w = (1 - s) * riverFade;
+          heights[idx] = targetH * w + heights[idx] * (1 - w);
+        }
+      }
+    }
+    return targetH;
+  };
+
+  // Smoothly sculpt a rounded storybook grassy hill overlooking Maplebrook Hollow with a gentle winding trail
+  const sculptCastleOverlookHillAndTrail = () => {
+    const size = terrain.size;
+    const width = size + 1;
+    const radius = getTerrainRadius(terrain);
+    const step = (2 * radius) / size;
+    const invStep = 1 / step;
+    const heights = terrain.heights;
+
+    const hillX = -18.0;
+    const hillZ = 134.0;
+    const summitH = 7.8;
+    const plateauHalfW = 11.5;
+    const plateauHalfD = 13.5;
+    const blendR = 25.0;
+
+    // Trail spline waypoints from village road to castle gatehouse
+    const trailPoints: Array<[number, number, number]> = [
+      [-12.0, 86.0, 1.4],
+      [-13.5, 96.0, 2.5],
+      [-15.5, 108.0, 4.4],
+      [-17.0, 118.0, 6.2],
+      [-18.0, 126.0, 7.8],
+    ];
+
+    const distToTrail = (vx: number, vz: number): { dist: number; targetY: number } => {
+      let minDist = 9999;
+      let bestY = 1.4;
+      for (let i = 0; i < trailPoints.length - 1; i++) {
+        const [x0, z0, y0] = trailPoints[i];
+        const [x1, z1, y1] = trailPoints[i + 1];
+        const dx = x1 - x0;
+        const dz = z1 - z0;
+        const lenSq = dx * dx + dz * dz;
+        const t = Math.max(0, Math.min(1, ((vx - x0) * dx + (vz - z0) * dz) / (lenSq || 1)));
+        const px = x0 + t * dx;
+        const pz = z0 + t * dz;
+        const py = y0 + t * (y1 - y0);
+        const d = Math.hypot(vx - px, vz - pz);
+        if (d < minDist) {
+          minDist = d;
+          bestY = py;
+        }
+      }
+      return { dist: minDist, targetY: bestY };
+    };
+
+    const rMin = Math.max(0, Math.floor((80 + radius) * invStep));
+    const rMax = Math.min(size, Math.ceil((170 + radius) * invStep));
+    const cMin = Math.max(0, Math.floor((-55 + radius) * invStep));
+    const cMax = Math.min(size, Math.ceil((20 + radius) * invStep));
+
+    for (let row = rMin; row <= rMax; row++) {
+      const vz = -radius + row * step;
+      const rowOff = row * width;
+      for (let col = cMin; col <= cMax; col++) {
+        const vx = -radius + col * step;
+        const idx = rowOff + col;
+
+        // 1. Calculate hill elevation
+        const dx = Math.max(0, Math.abs(vx - hillX) - plateauHalfW);
+        const dz = Math.max(0, Math.abs(vz - hillZ) - plateauHalfD);
+        const distFromPlateau = Math.hypot(dx, dz);
+
+        let hillH = heights[idx];
+        if (distFromPlateau <= 0) {
+          hillH = summitH;
+        } else if (distFromPlateau < blendR) {
+          const w = 1 - quintic(distFromPlateau / blendR);
+          hillH = summitH * w + heights[idx] * (1 - w);
+        }
+
+        // 2. Carve gentle ascending trail into the hillside
+        const trail = distToTrail(vx, vz);
+        if (trail.dist < 5.0 && vz <= 126.0) {
+          const trailW = 1 - quintic(trail.dist / 5.0);
+          hillH = trail.targetY * trailW + hillH * (1 - trailW);
+        }
+
+        heights[idx] = Math.max(heights[idx], hillH);
+      }
+    }
+  };
+
+  // River-safe & ground-safe building lot guard (guarantees NO building or flared eave lands in or over the river!)
+  const isDryRiverSafeLot = (wx: number, wz: number, halfW = 7.2, halfD = 6.2): boolean => {
+    for (let ix = -2; ix <= 2; ix++) {
+      for (let iz = -2; iz <= 2; iz++) {
+        const sx = wx + (ix / 2) * halfW;
+        const sz = wz + (iz / 2) * halfD;
+        if (IslandRiver.distanceTo(sx, sz) < 12.5) return false;
+        const h = sampleTerrainHeight(terrain, sx, sz);
+        if (h < IslandTerrain.waterLevel + 1.25) return false;
+      }
+    }
+    return true;
+  };
+
+  // Placed walkable buildings (used to guarantee zero overlaps between buildings, plaza, oak, and modular pieces)
+  const buildingLots: Array<{ wx: number; wz: number; halfW: number; halfD: number }> = [];
+  // Reserved village landmarks (Town Square Fountain & Great Village Oak) so no building ever overlaps them
+  const reservedLandmarks: Array<{ wx: number; wz: number; halfW: number; halfD: number }> = [
+    { wx: -7.5, wz: 74.0, halfW: 6.2, halfD: 6.2 },  // Town Square Fountain & Benches
+    { wx: -8.2, wz: 81.8, halfW: 5.5, halfD: 5.5 },  // Great Village Oak
+    { wx: -58.0, wz: 61.0, halfW: 4.5, halfD: 4.5 }, // Village Entrance Arch
+    { wx: -7.5, wz: 28.5, halfW: 6.5, halfD: 6.5 },  // Riverside Watermill
+    { wx: -20.5, wz: 16.5, halfW: 6.2, halfD: 6.2 }, // Riverside Boathouse
+  ];
+  const demoEntities: LevelEntity[] = [];
+
+  const placeWorld = (
+    kind: EntityKind,
+    name: string,
+    wx: number,
+    wz: number,
+    extra?: Partial<LevelEntity>
+  ): LevelEntity => {
+    const pt = toBoard(wx, wz);
+    const ent = createEntity(kind, name, pt.x, pt.y, extra);
+    demoEntities.push(ent);
+    return ent;
+  };
+
+  const overlapsExistingLot = (wx: number, wz: number, halfW: number, halfD: number): boolean => {
+    const pad = 2.6; // Generous alley clearance beyond outer eaves
+    for (const lot of buildingLots) {
+      if (
+        Math.abs(wx - lot.wx) < halfW + lot.halfW + pad &&
+        Math.abs(wz - lot.wz) < halfD + lot.halfD + pad
+      ) {
+        return true;
+      }
+    }
+    for (const lm of reservedLandmarks) {
+      if (
+        Math.abs(wx - lm.wx) < halfW + lm.halfW + 1.5 &&
+        Math.abs(wz - lm.wz) < halfD + lm.halfD + 1.5
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const addSafeWalkInBuilding = (
+    name: string,
+    wx: number,
+    wz: number,
+    rotation: number,
+    halfW: number,
+    halfD: number,
+    scale: number,
+    dialogue: string,
+    styleTint?: string,
+    fixedPadY?: number
+  ) => {
+    const scaledHW = halfW * scale + 1.8; // Include flared skirt roof eaves & perimeter carts/barrels
+    const scaledHD = halfD * scale + 1.8;
+    let px = wx;
+    let pz = wz;
+    if (!isDryRiverSafeLot(px, pz, scaledHW, scaledHD) || overlapsExistingLot(px, pz, scaledHW, scaledHD)) {
+      const stepDir = pz >= 30 ? 1 : -1;
+      for (let k = 1; k <= 6; k++) {
+        const candZ = pz + stepDir * k * 3.5;
+        if (
+          isDryRiverSafeLot(px, candZ, scaledHW, scaledHD) &&
+          !overlapsExistingLot(px, candZ, scaledHW, scaledHD)
+        ) {
+          pz = candZ;
+          break;
+        }
+      }
+    }
+    if (!isDryRiverSafeLot(px, pz, scaledHW, scaledHD) || overlapsExistingLot(px, pz, scaledHW, scaledHD)) {
+      return;
+    }
+    flattenBuildingPad(px, pz, scaledHW, scaledHD, fixedPadY);
+    buildingLots.push({ wx: px, wz: pz, halfW: scaledHW + 1.2, halfD: scaledHD + 1.2 });
+    placeWorld('prop', name, px, pz, {
+      rotation,
+      scale,
+      styleTint,
+      dialogue,
+      notes: `RPG Walk-In Building: ${name}`,
+    });
+  };
+
+  // =========================================================================
+  // 1. SOUTH BANK MAIN STREET (GENEROUS ALLEY SPACING, ZERO OVERLAPS, FLAT PADS)
+  // =========================================================================
+  // South Row (facing North onto Main Boulevard, flanking the open Town Square & Great Oak)
+  addSafeWalkInBuilding(
+    'The Amber Antler Tavern',
+    -47.5,
+    79.5,
+    180,
+    7.2,
+    5.8,
+    1.04,
+    'Welcome to the Amber Antler! Warm up by the roaring fireplace, listen to the mandolin, and head upstairs to the balcony loft!',
+    '#EAE0CE',
+    1.4
+  );
+  addSafeWalkInBuilding(
+    'Honeycrust Bakery',
+    -26.5,
+    79.5,
+    180,
+    5.8,
+    4.8,
+    1.02,
+    'Smell that fresh sourdough! Watch our baker pull golden loaves straight from the brick oven, or visit the loft upstairs.',
+    '#F2E6D2',
+    1.4
+  );
+  addSafeWalkInBuilding(
+    "Old Butcher's Shop",
+    12.5,
+    74.0,
+    166,
+    5.6,
+    4.6,
+    1.02,
+    'Finest smoked links and cured hams hanging right in the window—mind the hopeful terrier sitting outside!',
+    '#E8DCCB',
+    1.4
+  );
+
+  // North Row (facing South onto Main Boulevard, 5.5m+ open yards between each shop)
+  addSafeWalkInBuilding(
+    'Ironhearth Blacksmith',
+    -47.5,
+    44.0,
+    0,
+    6.0,
+    4.8,
+    1.02,
+    'Clang! Sparks fly off the hearth as Master Brom shapes red-hot horseshoes on the anvil!',
+    '#DED4C4',
+    1.4
+  );
+  addSafeWalkInBuilding(
+    'Thornwood Apothecary',
+    -27.0,
+    44.0,
+    0,
+    5.8,
+    4.8,
+    1.02,
+    'Step softly inside—Granny Morgana brews bubbling elixirs over her cauldron and Bunsen retort burner!',
+    '#E5DEC9',
+    1.4
+  );
+  addSafeWalkInBuilding(
+    'Harvest Greengrocer',
+    -8.0,
+    45.5,
+    -10,
+    5.8,
+    4.8,
+    1.02,
+    'Crisp autumn apples, gourds, and garden greens piled high indoors and out front!',
+    '#EDE4D2',
+    1.4
+  );
+
+  // =========================================================================
+  // 2. OPPOSITE BANK ACROSS THE RIVER BRIDGES (SPACIOUS NORTH BANK ROW)
+  // =========================================================================
+  addSafeWalkInBuilding(
+    "Riverbend Weaver's Cottage",
+    24.0,
+    8.5,
+    0,
+    5.4,
+    4.4,
+    1.0,
+    'A warm two-story riverside cottage overlooking the Covered Wooden Bridge.',
+    '#EDE2CE'
+  );
+  addSafeWalkInBuilding(
+    'Maplehollow Family Cottage',
+    44.5,
+    8.5,
+    0,
+    5.4,
+    4.4,
+    1.0,
+    'Step inside the cozy hearth room or climb the wooden stairs to the second floor overlooking the meadow.',
+    '#E5D7C0'
+  );
+  addSafeWalkInBuilding(
+    "Miller's Creek Cottage",
+    63.5,
+    5.5,
+    0,
+    5.4,
+    4.4,
+    1.0,
+    'Firewood stacked neatly out front and a bright fire crackling indoors!',
+    '#EFE5D3'
+  );
+
+  // Across the East Stone Arch Bridge on the sunny East Meadow Lane
+  addSafeWalkInBuilding(
+    "Meadowbrook Gardener's Cottage",
+    68.0,
+    74.0,
+    -135,
+    5.4,
+    4.4,
+    1.0,
+    'A sunlit two-story meadow home surrounded by autumn wildflowers.',
+    '#EAE0CC'
+  );
+  addSafeWalkInBuilding(
+    'Sunlit Orchard Cottage',
+    88.0,
+    92.0,
+    -135,
+    5.4,
+    4.4,
+    1.0,
+    'Fresh orchard apples rest in baskets on the porch beside the stone hearth.',
+    '#F0E6D4'
+  );
+
+  // =========================================================================
+  // 3. INTERSPERSED RURAL COUNTRY & WOODLAND COTTAGES (EACH ON A LEVELED PAD)
+  // =========================================================================
+  addSafeWalkInBuilding(
+    'Wildflower Downs Cottage',
+    -72.0,
+    265.0,
+    -150,
+    5.4,
+    4.4,
+    1.0,
+    'A peaceful rural homestead nestled in the amber grasses of Wildflower Downs.',
+    '#E8DEC9'
+  );
+  addSafeWalkInBuilding(
+    'Lakeside Pine Cottage',
+    146.0,
+    -152.0,
+    -40,
+    5.4,
+    4.4,
+    1.0,
+    'Timber cabin overlooking Azure Pine Lake with split firewood piled out front.',
+    '#E2D3BC'
+  );
+  addSafeWalkInBuilding(
+    'Whispering Pond Cottage',
+    192.0,
+    198.0,
+    68,
+    5.4,
+    4.4,
+    1.0,
+    'A quaint Hobbiton-style two-story cottage beside Whispering Lilypond.',
+    '#EFE5D2'
+  );
+
+  // =========================================================================
+  // 2b. STORYBOOK HILLTOP CASTLE OVERLOOKING MAPLEBROOK HOLLOW (WITH DUNGEON & TRAIL)
+  // =========================================================================
+  sculptCastleOverlookHillAndTrail();
+
+  // Add the walk-in Storybook Hilltop Castle
+  buildingLots.push({ wx: -18.0, wz: 134.0, halfW: 11.5, halfD: 13.5 });
+  placeWorld('prop', 'Storybook Hilltop Castle', -18.0, 134.0, {
+    rotation: 180,
+    scale: 1.0,
+    styleTint: '#9E988E',
+    dialogue:
+      'You stand inside the ancient storybook stone fortress perched high above Maplebrook Hollow. Gaze through the Great Hall sightline windows across the village, or descend the stone stairway into the subterranean dungeon vaults below.',
+    notes: 'RPG Walk-In Building: Storybook Hilltop Castle',
+  });
+
+  // Scenic trail props along the winding path to Castle Hill
+  placeWorld('prop', 'Castle Hill Crossroads Signpost', -12.5, 87.5, {
+    rotation: -25,
+    notes: 'RPG Prop: crossroadssignpost',
+    dialogue:
+      'A weathered signpost carved from dark oak: "↑ Storybook Castle Hill / Great Hall & Dungeon Keep  ← Market Square & Tavern"',
+  });
+  placeWorld('prop', 'Castle Hill Ascent Lantern', -14.2, 98.0, {
+    rotation: 15,
+    notes: 'RPG Prop: hanginglamppost',
+  });
+  placeWorld('prop', 'Castle Hill Ridge Lantern', -17.2, 118.0, {
+    rotation: -10,
+    notes: 'RPG Prop: hanginglamppost',
+  });
+
+  // =========================================================================
+  // 3b. TOWN GROUND DRESSING: PACKED DIRT, IMPERFECT COBBLESTONE, EMBEDDED STONES,
+  //     SPARSE SHORT WEEDS, AND LUSH GRASS & FLOWERS AROUND THE GREAT VILLAGE OAK
+  // =========================================================================
+  const greatOakX = -8.2;
+  const greatOakZ = 81.8;
+  {
+    const size = terrain.size;
+    const width = size + 1;
+    const radius = getTerrainRadius(terrain);
+    const step = (2 * radius) / size;
+    const invStep = 1 / step;
+    const layers = terrain.layers;
+
+    const isInsideTownDirtZone = (vx: number, vz: number): boolean => {
+      // Main South Bank village street, shop yards, alleys & Market Plaza
+      if (vx >= -59 && vx <= 24 && vz >= 34 && vz <= 90) {
+        // Soft organic rounded corners so the village edge blends naturally into meadow grass
+        const dx = (vx + 17.5) / 42.5;
+        const dz = (vz - 62.0) / 29.0;
+        if (dx * dx + dz * dz <= 1.12) return true;
+      }
+      // East bridgehead lane connecting village to East Stone Arch Bridge
+      if (vx >= 18 && vx <= 47 && vz >= 44 && vz <= 74) {
+        const dx = (vx - 32.5) / 16.5;
+        const dz = (vz - 59.0) / 15.5;
+        if (dx * dx + dz * dz <= 1.0) return true;
+      }
+      // North Bank cottage lane across Covered Bridge
+      if (vx >= 16 && vx <= 74 && vz >= 1 && vz <= 19) {
+        const dx = (vx - 45.0) / 30.0;
+        const dz = (vz - 10.0) / 10.0;
+        if (dx * dx + dz * dz <= 1.05) return true;
+      }
+      // Castle Hilltop Plateau
+      if (vx >= -31 && vx <= -5 && vz >= 121 && vz <= 147) {
+        return true;
+      }
+      // Winding trail connecting village road to castle gatehouse
+      if (vx >= -22 && vx <= -10 && vz >= 84 && vz <= 126) {
+        const trailT = (vz - 86) / (126 - 86);
+        const trailCenterX = -12.0 + trailT * (-18.0 - (-12.0));
+        if (Math.abs(vx - trailCenterX) <= 3.0) return true;
+      }
+      return false;
+    };
+
+    const rMin = Math.max(0, Math.floor((0 + radius) * invStep));
+    const rMax = Math.min(size, Math.ceil((152 + radius) * invStep));
+    const cMin = Math.max(0, Math.floor((-62 + radius) * invStep));
+    const cMax = Math.min(size, Math.ceil((78 + radius) * invStep));
+
+    for (let row = rMin; row <= rMax; row++) {
+      const vz = -radius + row * step;
+      const rowOff = row * width;
+      for (let col = cMin; col <= cMax; col++) {
+        const vx = -radius + col * step;
+        if (!isInsideTownDirtZone(vx, vz)) continue;
+        if (IslandRiver.distanceTo(vx, vz) < 8.2) continue;
+
+        const idx = rowOff + col;
+        const curL = layers[idx] ?? 0;
+        // Never overwrite sand/riverbank/rock cliffs
+        if (curL === 1 || curL === 2 || curL === 3) continue;
+
+        // Preserve lush grass & wildflowers circling the Great Village Oak in town!
+        const dOak = Math.hypot(vx - greatOakX, vz - greatOakZ);
+        if (dOak <= 5.8) {
+          layers[idx] = dOak <= 4.0 ? 0 : 9;
+          continue;
+        }
+
+        // Convert town grass into packed earth/dirt (layer 6) with occasional irregular worn cobblestone patches (layer 5)
+        const nPatch =
+          Math.sin(vx * 0.21 + vz * 0.13) * 0.45 +
+          Math.cos(vx * 0.14 - vz * 0.24) * 0.35 +
+          (townHash(Math.round(vx * 0.5), Math.round(vz * 0.5)) - 0.5) * 0.45;
+        const nearPlaza = Math.hypot(vx + 7.5, vz - 74.0) < 9.5;
+        const onMainStreet = vx >= -56 && vx <= 12 && Math.abs(vz - (60.6 - Math.max(0, vx + 30) * 0.16)) < 4.6;
+        const isCastlePlateau = vx >= -30 && vx <= -6 && vz >= 122 && vz <= 146;
+
+        if (isCastlePlateau) {
+          layers[idx] = nPatch > -0.2 ? 5 : 6; // Worn cobblestones in castle courtyard & halls
+        } else if ((nearPlaza && nPatch > -0.18) || (onMainStreet && nPatch > 0.16) || nPatch > 0.46) {
+          layers[idx] = 5; // Imperfect worn cobblestone patch
+        } else {
+          layers[idx] = 6; // Packed village dirt
+        }
+      }
+    }
+
+    // Clear trees/rocks/dense grass from every leveled building lot & clear lush town grass (keeping oak grass/flowers!)
+    terrain.scatter = terrain.scatter.filter((item) => {
+      for (const lot of buildingLots) {
+        if (
+          Math.abs(item.x - lot.wx) < lot.halfW + 1.8 &&
+          Math.abs(item.z - lot.wz) < lot.halfD + 1.8
+        ) {
+          return false;
+        }
+      }
+      if (isInsideTownDirtZone(item.x, item.z)) {
+        const dOak = Math.hypot(item.x - greatOakX, item.z - greatOakZ);
+        if (dOak <= 6.2) return true;
+        if (item.kind === 'tallGrass' || item.kind === 'fern' || item.kind === 'flower') {
+          return false;
+        }
+      }
+      // Clear trees/rocks directly on the castle ascent trail
+      if (item.z >= 86 && item.z <= 126 && item.x >= -22 && item.x <= -10) {
+        const trailT = (item.z - 86) / (126 - 86);
+        const trailCenterX = -12.0 + trailT * (-18.0 - (-12.0));
+        if (Math.abs(item.x - trailCenterX) <= 2.2) return false;
+      }
+      return true;
+    });
+
+    const isClearOfBuildings = (sx: number, sz: number, margin = 0.2): boolean => {
+      if (IslandRiver.distanceTo(sx, sz) < 9.0) return false;
+      for (const lot of buildingLots) {
+        if (
+          Math.abs(sx - lot.wx) < lot.halfW - 0.6 + margin &&
+          Math.abs(sz - lot.wz) < lot.halfD - 0.6 + margin
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    // 1. Lush grass tufts & wildflowers circling the Great Village Oak (-8.2, 81.8)
+    for (let i = 0; i < 24; i++) {
+      const ang = (i / 24) * Math.PI * 2 + (townHash(i, 19) - 0.5) * 0.22;
+      const dist = 2.3 + townHash(i * 3, 41) * 3.1;
+      const fx = greatOakX + Math.cos(ang) * dist;
+      const fz = greatOakZ + Math.sin(ang) * dist;
+      if (!isClearOfBuildings(fx, fz, 0.4)) continue;
+      terrain.scatter.push({
+        id: `oak_flora_${i}`,
+        kind: i % 3 === 0 ? 'tallGrass' : 'flower',
+        x: fx,
+        z: fz,
+        size: i % 3 === 0 ? 0.58 + townHash(i, 7) * 0.28 : 0.72 + townHash(i, 11) * 0.32,
+        rotation: townHash(i, 13) * Math.PI * 2,
+      });
+    }
+
+    // 2. Sporadic embedded flat cobblestones / flagstones along dirt streets & yards
+    const embeddedStoneSpots: [number, number, number][] = [
+      [-52.0, 62.5, 0.44], [-48.2, 57.6, 0.52], [-43.5, 64.2, 0.38], [-40.8, 56.2, 0.48],
+      [-36.2, 63.4, 0.42], [-33.0, 58.1, 0.54], [-29.4, 65.0, 0.40], [-25.5, 56.4, 0.46],
+      [-21.8, 63.8, 0.50], [-18.2, 55.8, 0.44], [-14.0, 64.5, 0.48], [-10.5, 59.8, 0.42],
+      [-5.2, 62.0, 0.52],  [-1.8, 66.2, 0.44],  [2.5, 58.5, 0.46],   [5.8, 63.0, 0.40],
+      [9.4, 54.5, 0.48],   [-37.5, 48.0, 0.44], [-17.5, 46.5, 0.46], [-37.0, 74.0, 0.42],
+      [34.2, 13.5, 0.46],  [54.5, 13.2, 0.48],  [28.0, 16.2, 0.40],  [48.5, 15.8, 0.44],
+    ];
+    for (let i = 0; i < embeddedStoneSpots.length; i++) {
+      const [sx, sz, szVal] = embeddedStoneSpots[i];
+      if (!isClearOfBuildings(sx, sz, 0.1)) continue;
+      terrain.scatter.push({
+        id: `town_embedded_stone_${i}`,
+        kind: 'rock',
+        rockClass: 'pebble',
+        rockShape: 'slab',
+        x: sx,
+        z: sz,
+        size: szVal,
+        rotation: townHash(sx, sz) * Math.PI * 2,
+      });
+    }
+
+    // 3. The odd short weed cropping up near building stone edges, fences & worn dirt verges
+    const oddWeedSpots: [number, number][] = [
+      [-54.5, 72.5], [-39.2, 72.8], [-33.0, 73.2], [-19.4, 73.5],
+      [-53.8, 50.6], [-39.6, 50.4], [-33.5, 50.5], [-19.8, 50.2],
+      [-13.8, 49.0], [-0.4, 48.6],  [5.8, 68.4],   [18.8, 68.8],
+      [-45.0, 66.2], [-31.5, 54.8], [-22.0, 67.2], [-15.2, 54.0],
+      [-2.5, 68.2],  [3.4, 52.8],   [22.5, 14.8],  [37.8, 14.2],
+      [51.4, 14.6],  [58.8, 15.0],
+    ];
+    for (let i = 0; i < oddWeedSpots.length; i++) {
+      const [wx, wz] = oddWeedSpots[i];
+      if (!isClearOfBuildings(wx, wz, -0.3)) continue;
+      terrain.scatter.push({
+        id: `town_odd_weed_${i}`,
+        kind: i % 4 === 0 ? 'fern' : 'tallGrass',
+        x: wx,
+        z: wz,
+        size: 0.24 + townHash(wx, wz) * 0.14,
+        rotation: townHash(wz, wx) * Math.PI * 2,
+      });
+    }
+
+    // 4. Mossy boulders and wildflowers scattered along the grassy slopes of Castle Hill
+    const castleHillFlora: Array<{ wx: number; wz: number; kind: 'rock' | 'fern' | 'flower' }> = [
+      { wx: -15.5, wz: 92.0, kind: 'rock' },
+      { wx: -10.5, wz: 104.0, kind: 'rock' },
+      { wx: -21.5, wz: 114.0, kind: 'rock' },
+      { wx: -12.8, wz: 122.0, kind: 'rock' },
+      { wx: -9.5, wz: 94.0, kind: 'flower' },
+      { wx: -16.8, wz: 100.0, kind: 'flower' },
+      { wx: -12.5, wz: 110.0, kind: 'flower' },
+      { wx: -19.5, wz: 118.0, kind: 'fern' },
+      { wx: -10.0, wz: 124.0, kind: 'fern' },
+    ];
+    for (let i = 0; i < castleHillFlora.length; i++) {
+      const fl = castleHillFlora[i];
+      terrain.scatter.push({
+        id: `castle_hill_flora_${i}`,
+        kind: fl.kind,
+        x: fl.wx,
+        z: fl.wz,
+        size: 0.38 + townHash(fl.wx, fl.wz) * 0.25,
+        rotation: townHash(fl.wz, fl.wx) * Math.PI * 2,
+      });
+    }
+
+    terrain.revision = (terrain.revision ?? 1) + 1;
+  }
+
+  // Filter scenic modular pieces (bridges, docks, boats, great oak, fountain, cobbles, lamps, fences, watermill/boathouse)
+  // while keeping ALL building footprints clear AND preventing any non-water structure from sitting in the river!
+  const allowedScenicPieceIds = new Set<string>([
+    'coveredWoodBridge',
+    'riverDock',
+    'woodenRowboat',
+    'villageEntranceArch',
+    'roofedNoticeBoard',
+    'cobbleRoadPatch',
+    'streetLampPost',
+    'townSquareFountain',
+    'greatVillageOak',
+    'horseHitchingArea',
+    'watermillWheel',
+    'grainSilo',
+    'lumberSawmillYard',
+    'gardenBench',
+    'wildflowerBed',
+    'stoneWell',
+    'rusticTimberFence',
+    'rusticTimberGate',
+  ]);
+  const waterAllowedPieces = new Set<string>([
+    'coveredWoodBridge',
+    'riverDock',
+    'woodenRowboat',
+    'watermillWheel',
+  ]);
+  const rawPieces = buildFloatingIslandVillagePieces(terrain);
+  demo.promotedVillagePieces = rawPieces.filter((p) => {
+    const [px, , pz] = p.worldPos;
+    const isWatermillOrBoathouse =
+      Math.hypot(px + 7.5, pz - 28.5) < 8.5 || Math.hypot(px + 20.5, pz - 16.5) < 8.5;
+    if (!allowedScenicPieceIds.has(p.pieceId) && !isWatermillOrBoathouse) return false;
+    if (!waterAllowedPieces.has(p.pieceId) && IslandRiver.distanceTo(px, pz) < 7.8) return false;
+    // Keep cobblestones sparse & imperfect (drop every 3rd uniform road patch so dirt peeks through organically)
+    if (p.pieceId === 'cobbleRoadPatch' && townHash(px, pz) < 0.36) return false;
+    for (const lot of buildingLots) {
+      if (Math.abs(px - lot.wx) < lot.halfW && Math.abs(pz - lot.wz) < lot.halfD) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // Ring the Great Village Oak (-8.2, 81.8) with extra lush wildflower beds
+  const oakBedOffsets: [number, number, number][] = [
+    [-2.8, -1.6, 35],
+    [2.7, -1.8, -40],
+    [-2.5, 2.2, 140],
+    [2.6, 2.0, -135],
+  ];
+  for (let i = 0; i < oakBedOffsets.length; i++) {
+    const [ox, oz, rot] = oakBedOffsets[i];
+    const bx = greatOakX + ox;
+    const bz = greatOakZ + oz;
+    demo.promotedVillagePieces.push({
+      id: `maplebrook_oak_flowers_${i}`,
+      pieceId: 'wildflowerBed',
+      material: 'mossyThatch',
+      stylePackId: 'woodlandCottage',
+      variantSeed: 700 + i * 37,
+      placedAt: 1700000000000 + i,
+      worldPos: [bx, sampleTerrainHeight(terrain, bx, bz), bz],
+      rotationDeg: rot,
+      scale: 1.05,
+    });
+  }
+
+  // =========================================================================
+  // 4. BRIDGES, TOWN SQUARE HORSES, VIGNETTES, FOLK & LIVESTOCK (ZERO ENEMIES)
+  // =========================================================================
+  placeWorld('prop', 'East River Stone Arch Bridge', 46, 49.2, {
+    notes: 'RPG Prop: stoneArchBridge',
+    rotation: 16,
+    scale: 1.0,
+  });
+  placeWorld('prop', 'West Creek Stone Arch Bridge', -140, 24.7, {
+    notes: 'RPG Prop: stoneArchBridge',
+    rotation: -29,
+    scale: 1.0,
+  });
+
+  // Iconic Storybook Village Watchtower on dry flattened ground overlooking Main Boulevard & Village Square
+  {
+    const towerX = 14.0;
+    const towerZ = 59.0;
+    if (isDryRiverSafeLot(towerX, towerZ, 3.4, 3.4)) {
+      flattenBuildingPad(towerX, towerZ, 3.6, 3.6, 1.4);
+      buildingLots.push({ wx: towerX, wz: towerZ, halfW: 4.4, halfD: 4.4 });
+      placeWorld('prop', 'Storybook Village Watchtower', towerX, towerZ, {
+        notes: 'RPG Prop: watchtower',
+        rotation: -75,
+        scale: 1.0,
+        dialogue: 'The old stone watchtower looks out across Maplebrook Hollow and the river bridges.',
+      });
+    }
+  }
+
+  // Tethered saddle horses hitched beside the Great Oak near the Town Square
+  placeWorld('prop', 'Town Square Hitched Horses', -1.8, 70.2, {
+    notes: 'RPG Prop: tetheredHorses',
+    scale: 1.0,
+    rotation: 180,
+    dialogue: 'Patiently hitched beneath the great oak while their riders browse the shops.',
+  });
+
+  // Hungry Terrier sitting outside Old Butcher's Shop staring intently up at window sausages!
+  placeWorld('prop', "Butcher's Window Dog", 13.8, 67.2, {
+    notes: 'RPG Prop: butcherDog',
+    rotation: 166,
+    scale: 1.05,
+    dialogue: '*Woof!* (Eyes locked firmly on the hanging sausages in the butcher window!)',
+  });
+
+  // Village sweeper out front of the Amber Antler Tavern
+  placeWorld('prop', 'Tavern Porch Sweeper', -49.5, 70.8, {
+    notes: 'RPG Prop: rakingVillager',
+    rotation: 0,
+    dialogue: 'Sweeping fallen autumn leaves off the tavern cobbles before evening rush!',
+  });
+
+  // Gossiping village folk outside shops & oak tree
+  placeWorld('prop', 'Gossiping Village Neighbors', -22.5, 65.5, {
+    notes: 'RPG Prop: gossip',
+    dialogue: 'Have you heard? A friendly bear moved into Shadowrock Cavern and dreams of honey all afternoon!',
+  });
+  placeWorld('prop', 'Square Gossip Circle', 3.6, 63.8, {
+    notes: 'RPG Prop: gossip',
+    dialogue: 'Fresh saffron buns at Honeycrust Bakery today—and crisp harvest apples over the bridge!',
+  });
+
+  // Children playing chase & hide-and-seek on both sides of the river
+  placeWorld('prop', 'Town Green Chase Kids', 5.8, 56.5, {
+    notes: 'RPG Prop: chaseKids',
+    dialogue: "Tag, you're it! Catch me if you can!",
+  });
+  placeWorld('prop', 'North Meadow Hide-and-Seek Kids', 36.5, 22.5, {
+    notes: 'RPG Prop: chaseKids',
+    dialogue: 'Haha! You almost found my hiding spot behind the maple trees!',
+  });
+
+  // Old ladies beating hanging rugs on clothesline wires with brooms
+  placeWorld('prop', 'Maplehollow Rug Beater', 44.5, 17.6, {
+    notes: 'RPG Prop: rugBeating',
+    rotation: 180,
+    dialogue: 'Thwack, thwack! Autumn dust out of the parlor rug before supper!',
+  });
+  placeWorld('prop', 'Lilypond Rug Beater', 183.5, 203.8, {
+    notes: 'RPG Prop: rugBeating',
+    rotation: 45,
+    dialogue: 'Nothing beats crisp autumn air for airing out a heavy woven rug!',
+  });
+
+  // Men chopping firewood beside split-log piles near their homes
+  placeWorld('prop', 'Miller Creek Woodchopper', 72.5, 17.2, {
+    notes: 'RPG Prop: woodChopper',
+    rotation: -20,
+    dialogue: 'Stocking up split oak logs for the autumn hearth—hear those embers crackle inside!',
+  });
+  placeWorld('prop', 'Lakeside Firewood Chopper', 138.0, -144.5, {
+    notes: 'RPG Prop: woodChopper',
+    rotation: 30,
+    dialogue: 'Nothing keeps the mountain chill away like a full woodpile!',
+  });
+
+  // Child splashing in shallow river bend (search river bank edge for exact shallow depth ~0.2m)
+  let splashX = 2.0;
+  let splashZ = 31.2;
+  for (let probe = 24; probe <= 42; probe += 0.5) {
+    const gz = sampleTerrainHeight(terrain, 2.5, probe);
+    const depth = IslandTerrain.waterLevel - gz;
+    if (depth >= 0.08 && depth <= 0.32) {
+      splashX = 2.5;
+      splashZ = probe;
+      break;
+    }
+  }
+  placeWorld('prop', 'Shallow River Splasher', splashX, splashZ, {
+    notes: 'RPG Prop: splashingChild',
+    rotation: 40,
+    dialogue: 'Splash! The river shallows feel cool and tickle my toes!',
+  });
+
+  // Stray friendly village dogs & wandering barnyard chickens
+  placeWorld('prop', 'Barnaby the Golden Village Dog', -17.5, 61.5, {
+    notes: 'RPG Prop: villageDog',
+    styleTint: '#D99B4E',
+    dialogue: 'Arf! *happy wag*',
+  });
+  placeWorld('prop', 'Pip the Border Collie', -38.0, 62.5, {
+    notes: 'RPG Prop: villageDog',
+    styleTint: '#1F2937',
+    dialogue: 'Woof! *playful bow*',
+  });
+  placeWorld('prop', 'Scruffy the Terrier', 35.0, 26.0, {
+    notes: 'RPG Prop: villageDog',
+    styleTint: '#9A6338',
+    dialogue: 'Yip yip!',
+  });
+  for (const [cname, cx, cz, ccol] of [
+    ['Copper Barnyard Rooster', -20.5, 55.0, '#B45309'],
+    ['Creamy Speckled Hen', -24.5, 67.5, '#FEF3C7'],
+    ['Russet Clucking Hen', 38.5, -2.5, '#D97706'],
+    ['Golden Meadow Hen', 40.5, -4.5, '#FACC15'],
+    ['White Pasture Hen', 37.0, -5.0, '#FFFBEB'],
+  ] as const) {
+    placeWorld('prop', cname, cx, cz, {
+      notes: 'RPG Prop: chicken',
+      scale: 0.92,
+      styleTint: ccol,
+    });
+  }
+
+  // Pasture Livestock across the Covered Bridge
+  placeWorld('prop', 'Clover Free Pasture Horse', 22.8, 5.2, {
+    notes: 'RPG Prop: freePastureHorse',
+    scale: 1.04,
+    rotation: 65,
+    styleTint: '#7A3E1D',
+  });
+  placeWorld('prop', 'Hanklin Dairy Cow', 29.2, -1.6, { notes: 'RPG Prop: pastureCow', rotation: 42 });
+  placeWorld('prop', 'Clover Spotted Cow', 31.8, -5.2, { notes: 'RPG Prop: pastureCow', rotation: -115 });
+  placeWorld('prop', 'Pasture Farm Pig', 33.4, 1.4, { notes: 'RPG Prop: pasturePig', rotation: 55 });
+  placeWorld('prop', 'Meadow Spotted Pig', 31.4, 3.2, { notes: 'RPG Prop: pasturePig', rotation: -40 });
+
+  // Strolling Village Shoppers carrying baskets & town locals
+  placeWorld('npc', 'Bessie with Bread Basket', -21.0, 63.5, {
+    brain: 'wander',
+    speed: 1.05,
+    styleTint: '#B45309',
+    strollSkillEnabled: true,
+    autoHeadFocus: true,
+    notes: 'RPG Villager: breadBasket',
+    dialogue: 'Picked up warm brioche from the bakery and crisp apples from the greengrocer!',
+  });
+  placeWorld('npc', 'Clara the Basket Shopper', 24.5, 22.0, {
+    brain: 'wander',
+    speed: 1.02,
+    styleTint: '#9D174D',
+    strollSkillEnabled: true,
+    autoHeadFocus: true,
+    notes: 'RPG Villager: breadBasket',
+    dialogue: 'Walking home across the bridge with a basket full of autumn harvest!',
+  });
+  placeWorld('npc', 'Bran the Orchard Keeper', 25.2, 26.8, {
+    styleTint: '#15803D',
+    strollSkillEnabled: false,
+    autoHeadFocus: true,
+    notes: 'orchardMerchant',
+    dialogue: 'Good day to you! Help yourself to the orchard pathways or pet the pasture animals!',
+  });
+
+  // =========================================================================
+  // 5. FOREST GLADE ANIMAL COUNCIL, SNORING BEAR CAVE & BEEHIVE TREE
+  // =========================================================================
+  placeWorld('prop', 'Woodland Animal Council Glade', -94.0, -58.0, {
+    notes: 'RPG Prop: animalMeeting',
+    rotation: 24,
+    dialogue: 'A mossy fallen log, great mossy boulder, and warm campfire where forest friends gather.',
+  });
+
+  const bearDenPos = fromMountainCaveLocal(3.2, -11.2);
+  placeWorld('prop', 'Barnaby the Snoring Honey Bear', bearDenPos[0], bearDenPos[1], {
+    notes: 'RPG Prop: sleepingBear',
+    spawnInCave: true,
+    rotation: 165,
+    scale: 1.15,
+    dialogue: '*Zzz... mmm... sweet golden honey pots... zzz...*',
+  });
+
+  // Cave interior warm lantern glow for the cozy Bear Den
+  const denLightPos = fromMountainCaveLocal(-1.5, -10.5);
+  placeWorld('light', 'Bear Den Torch Glow', denLightPos[0], denLightPos[1], {
+    spawnInCave: true,
+  });
+
+  // Gnarly tree with hanging beehive & swarming bees, set safely away from cave mouth
+  placeWorld('prop', 'Gnarly Beehive Oak', -63.5, 44.5, {
+    notes: 'RPG Prop: beehive',
+    rotation: -28,
+    dialogue: '*Bzzzz!* Busy autumn honeybees tending their golden hive high on the gnarled limb!',
+  });
+
+  // =========================================================================
+  // 6. CROSSROADS SIGNPOSTS ACROSS VILLAGE, FOREST & MOUNTAINS
+  // =========================================================================
+  for (const [sname, sx, sz, srot, sdiag] of [
+    ['Village Gate Signpost', -59.5, 64.5, 85, 'East: Amber Antler Tavern, Ironhearth Forge, Bakery, Butcher & Shops · West: Shadowrock Cave & Wildwoods'],
+    ['Town Square Signpost', 9.2, 51.2, 130, 'North: Covered Wooden Bridge & Meadow Cottages · West: Main Street Shops · East: Orchard & Stone Arch Bridge'],
+    ['East Bridgehead Signpost', 53.0, 53.0, -35, 'North: Azure Pine Lake & Titanspine Trails · East: Lilypond Cottage · West: Maplebrook Village'],
+    ['North Meadow Signpost', 56.0, 23.0, 15, 'West: Maplehollow & Riverbend Cottages · North: Woodland Glade & Mountain Pass · South: River Bridge'],
+    ['Bear Cave Trail Signpost', -74.5, 67.5, -40, 'North Mouth: Shadowrock Bear Den (Tiptoe quietly—a friendly bear is dreaming inside!)'],
+    ['Forest Council Signpost', -103.0, -18.0, 22, 'Northwoods Glade: Woodland Animal Meeting Campfire · South: Maplebrook Bridge'],
+  ] as const) {
+    placeWorld('prop', sname, sx, sz, {
+      notes: 'RPG Prop: crossroadsSignpost',
+      rotation: srot,
+      dialogue: sdiag,
+    });
+  }
+
+  // =========================================================================
+  // 7. ROAD-FOLLOWING TRAVELERS & HORSEBACK RIDERS (WITH FRIENDLY GREETINGS!)
+  // =========================================================================
+  placeWorld('prop', 'Sir Cedric on Chestnut Steed', 62.0, 20.0, {
+    notes: 'RPG Prop: roadRider roadFollow roadIdx:2 startT:0.15 speed:4.2',
+    styleTint: '#7C3E1D',
+    dialogue: 'Good day to you! Fine crisp autumn air for a ride past Azure Pine Lake!',
+  });
+  placeWorld('prop', 'Lady Gwen on Dappled Mare', 85.0, 88.0, {
+    notes: 'RPG Prop: roadRider roadFollow roadIdx:3 startT:0.35 speed:3.9',
+    styleTint: '#94A3B8',
+    dialogue: 'Good day to you, friend! The cinnamon loaves at Honeycrust Bakery are divine!',
+  });
+  placeWorld('prop', 'Wren the Foothills Rider', -95.0, -68.0, {
+    notes: 'RPG Prop: roadRider roadFollow roadIdx:6 startT:0.45 speed:4.0',
+    styleTint: '#5B341E',
+    dialogue: 'Good day to you! Keep an eye out for the woodland animal council by the mossy log!',
+  });
+  placeWorld('npc', 'Alden the Road Tinker', -26.0, 60.4, {
+    notes: 'RPG Villager: roadWalker roadFollow roadIdx:1 startT:0.35 speed:2.05',
+    styleTint: '#B45309',
+    strollSkillEnabled: true,
+    autoHeadFocus: true,
+    dialogue: 'Good day to you! Maplebrook Hollow is bustling with fresh bread and hot iron today!',
+  });
+  placeWorld('npc', 'Maren the Countryside Walker', -68.0, 128.0, {
+    notes: 'RPG Villager: roadWalker roadFollow roadIdx:4 startT:0.22 speed:1.95',
+    styleTint: '#0F766E',
+    strollSkillEnabled: true,
+    autoHeadFocus: true,
+    dialogue: 'Good day to you! Lovely golden leaves drifting across Wildflower Downs!',
+  });
+  placeWorld('npc', 'Pippin the Mountain Hiker', 72.0, -55.0, {
+    notes: 'RPG Villager: roadWalker roadFollow roadIdx:8 startT:0.25 speed:2.0',
+    styleTint: '#2563EB',
+    strollSkillEnabled: true,
+    autoHeadFocus: true,
+    dialogue: 'Good day to you! Care for a scenic stroll up the autumn mountain trails?',
+  });
+
+  // Subtle falling autumn leaves across the village & forest!
+  placeWorld('fxEmitter', 'Village Autumn Leaves', -22.0, 62.0, {
+    elevationY: 0,
+    fxEmitter: {
+      ...createDefaultFxEmitterConfig('fallingLeaves'),
+      areaRadius: 48,
+      areaHeight: 16,
+      maxParticles: 95,
+      density: 80,
+      fallSpeed: 1.15,
+      windDrift: 0.9,
+      startColor: '#EA580C',
+      endColor: '#F59E0B',
+    },
+  });
+  placeWorld('fxEmitter', 'Woodland Amber Leaves', -90.0, -52.0, {
+    elevationY: 0,
+    fxEmitter: {
+      ...createDefaultFxEmitterConfig('fallingLeaves'),
+      areaRadius: 36,
+      areaHeight: 14,
+      maxParticles: 70,
+      density: 72,
+      fallSpeed: 1.05,
+      windDrift: 0.75,
+      startColor: '#DC2626',
+      endColor: '#FBBF24',
+    },
+  });
+
+  demo.objectives = [
+    {
+      id: uid(),
+      text: 'Stroll through Maplebrook Hollow, step inside the two-story shops & climb upstairs',
+      isOptional: false,
+    },
+    {
+      id: uid(),
+      text: 'Cross the bridges to visit cottages, watch the rug beater & woodchopper, and splash in the shallows',
+      isOptional: true,
+    },
+    {
+      id: uid(),
+      text: 'Discover the Woodland Animal Council in the forest glade and the snoring Bear Den inside Shadowrock Cavern',
+      isOptional: true,
+    },
+  ];
+  demo.entities = demoEntities;
+  return demo;
 }
 
 function buildFloatingIslandProject(name: string): GameProject {

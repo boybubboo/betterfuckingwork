@@ -524,14 +524,46 @@ export interface MountainCaveRoomSpec {
 // Connected walkable zones defining the vast subterranean labyrinth in cave-local (lx, lz).
 // Adjacent chambers overlap by >= 3.0m so navigation never hits narrow doorway dead-zones.
 export const MOUNTAIN_CAVE_ROOMS: ReadonlyArray<MountainCaveRoomSpec> = [
-  // 0. Long Torchlit Entry Corridor (27m walk-in gently descending into Mount Shadowrock)
+  // 0a. Torchlit Entry Mouth (narrows at the mountain gate before opening into the cozy Bear Den)
   {
-    id: 'entry',
+    id: 'entryMouth',
     name: 'Torchlit Entry Passage',
     xMin: -3.2,
     xMax: 3.2,
-    zMin: -25.0,
+    zMin: -8.0,
     zMax: 2.2,
+    floorY: -3.45,
+    ceilingY: 5.6,
+    ceilingStartY: 6.4,
+    rampAxis: 'z',
+    rampFrom: -2.0,
+    rampTo: -23.0,
+    rampStartY: 1.55,
+  },
+  // 0b. Bear Den Chamber (widens into a fatter cozy cavern housing the snoring friendly bear)
+  {
+    id: 'bearDen',
+    name: 'Cozy Bear Den',
+    xMin: -6.8,
+    xMax: 6.8,
+    zMin: -19.2,
+    zMax: -4.5,
+    floorY: -3.45,
+    ceilingY: 5.6,
+    ceilingStartY: 6.4,
+    rampAxis: 'z',
+    rampFrom: -2.0,
+    rampTo: -23.0,
+    rampStartY: 1.55,
+  },
+  // 0c. Entry Tail (tapers smoothly back into Echo Crossroads)
+  {
+    id: 'entryTail',
+    name: 'Lower Entry Tunnel',
+    xMin: -3.3,
+    xMax: 3.3,
+    zMin: -25.0,
+    zMax: -15.5,
     floorY: -3.45,
     ceilingY: 5.6,
     ceilingStartY: 6.4,
@@ -1966,7 +1998,18 @@ export function inferPropPresetForCollision(name?: string, explicit?: PropPreset
 }
 
 export interface WalkInBuildingSpec {
-  buildingType: 'tavern' | 'blacksmith' | 'cottage' | 'stoneShrine' | 'scifiBuilding' | 'modernBuilding';
+  buildingType:
+    | 'tavern'
+    | 'blacksmith'
+    | 'apothecary'
+    | 'bakery'
+    | 'butcher'
+    | 'greengrocer'
+    | 'cottage'
+    | 'stoneShrine'
+    | 'scifiBuilding'
+    | 'modernBuilding'
+    | 'castle';
   halfW: number;
   halfD: number;
   doorHalfW: number;
@@ -1989,6 +2032,22 @@ export interface WalkInBuildingSpec {
     bottomY: number;
     topY: number;
   };
+  hasDungeon?: boolean;
+  dungeonFloorOffset?: number;
+  dungeonDeck?: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  };
+  dungeonStaircase?: {
+    minX: number;
+    maxX: number;
+    topZ: number;
+    bottomZ: number;
+    topY: number;
+    bottomY: number;
+  };
 }
 
 export function getWalkInBuildingSpec(ent: {
@@ -2003,7 +2062,29 @@ export function getWalkInBuildingSpec(ent: {
   const lowerNotes = (ent.notes ?? '').toLowerCase();
   const s = Math.max(0.65, ent.scale ?? 1);
 
-  if (lowerName.includes('tavern') || lowerName.includes('inn') || lowerNotes.includes('tavern') || ent.propPreset === 'tavern') {
+  // Never misclassify explicit non-building RPG props (villagers, dogs, horses, splashers,
+  // watchtowers, watermills, bridges, signposts, stalls, fences, wells, flora) as walk-in buildings!
+  const isExplicitBuildingNote =
+    lowerNotes.includes('rpg walk-in building') || lowerNotes.includes('rpg building:');
+  if (!isExplicitBuildingNote) {
+    if (
+      /rpg prop:\s*(rakingvillager|butcherdog|splashingchild|tetheredhorses|freepasturehorse|villagedog|chicken|pasturecow|pasturepig|crossroadssignpost|marketstall|hanginglamppost|fence|well|watermill|windmill|watchtower|stonearchbridge|ropebridge|rugbeating|woodchopper|gossip|chasekids|animalmeeting|sleepingbear|beehive|roadrider|lantern|runepuzzle|stonepillar|weatheredstonepath|tropicaltree|exoticplant|fern|hollowmagictree)\b/i.test(
+        lowerNotes
+      ) ||
+      /\b(dog|terrier|collie|horse|horses|steed|mare|sweeper|splasher|signpost|lamp post|lantern|fence|chicken|hen|rooster|cow|pig|beehive|rider|kids|neighbors|gossip|beater|chopper|bear|bridge|watchtower|watermill|windmill|well|stall|cart|bench|fountain|oak)\b/.test(
+        lowerName
+      )
+    ) {
+      return null;
+    }
+  }
+
+  if (
+    lowerName.includes('tavern') ||
+    /\binn\b/.test(lowerName) ||
+    lowerNotes.includes('tavern') ||
+    ent.propPreset === 'tavern'
+  ) {
     return {
       buildingType: 'tavern',
       halfW: 7.2 * s,
@@ -2030,7 +2111,12 @@ export function getWalkInBuildingSpec(ent: {
       },
     };
   }
-  if (lowerName.includes('blacksmith') || lowerName.includes('smithy') || lowerName.includes('forge') || lowerNotes.includes('blacksmith')) {
+  if (
+    lowerName.includes('blacksmith') ||
+    lowerName.includes('smithy') ||
+    /\bforge\b/.test(lowerName) ||
+    lowerNotes.includes('blacksmith')
+  ) {
     return {
       buildingType: 'blacksmith',
       halfW: 6.0 * s,
@@ -2041,7 +2127,140 @@ export function getWalkInBuildingSpec(ent: {
       wallThick: 0.34 * s,
     };
   }
-  if (lowerName.includes('scifi') || lowerName.includes('sci-fi') || lowerName.includes('cyber') || lowerName.includes('outpost') || lowerName.includes('command center') || lowerNotes.includes('scifibuilding')) {
+  if (
+    lowerName.includes('apothecary') ||
+    lowerName.includes('alchemist') ||
+    lowerName.includes('potion shop') ||
+    lowerNotes.includes('apothecary')
+  ) {
+    return {
+      buildingType: 'apothecary',
+      halfW: 5.8 * s,
+      halfD: 4.8 * s,
+      doorHalfW: 1.28 * s,
+      floorOffset: 0.16,
+      wallHeight: 6.0 * s,
+      wallThick: 0.34 * s,
+      hasSecondStory: true,
+      secondStoryFloorOffset: 2.75 * s,
+      secondStoryDeck: {
+        minX: -5.45 * s,
+        maxX: 5.45 * s,
+        minZ: -4.45 * s,
+        maxZ: 0.35 * s,
+      },
+      staircase: {
+        minX: 3.75 * s,
+        maxX: 5.35 * s,
+        bottomZ: 3.35 * s,
+        topZ: 0.35 * s,
+        bottomY: 0.16 * s,
+        topY: 2.75 * s,
+      },
+    };
+  }
+  if (
+    lowerName.includes('bakery') ||
+    lowerName.includes('bakehouse') ||
+    lowerNotes.includes('bakery')
+  ) {
+    return {
+      buildingType: 'bakery',
+      halfW: 5.8 * s,
+      halfD: 4.8 * s,
+      doorHalfW: 1.32 * s,
+      floorOffset: 0.16,
+      wallHeight: 6.0 * s,
+      wallThick: 0.34 * s,
+      hasSecondStory: true,
+      secondStoryFloorOffset: 2.75 * s,
+      secondStoryDeck: {
+        minX: -5.45 * s,
+        maxX: 5.45 * s,
+        minZ: -4.45 * s,
+        maxZ: 0.35 * s,
+      },
+      staircase: {
+        minX: -5.35 * s,
+        maxX: -3.75 * s,
+        bottomZ: 3.35 * s,
+        topZ: 0.35 * s,
+        bottomY: 0.16 * s,
+        topY: 2.75 * s,
+      },
+    };
+  }
+  if (
+    lowerName.includes('butcher') ||
+    /\bmeats\b/.test(lowerName) ||
+    lowerNotes.includes('butcher')
+  ) {
+    return {
+      buildingType: 'butcher',
+      halfW: 5.6 * s,
+      halfD: 4.6 * s,
+      doorHalfW: 1.28 * s,
+      floorOffset: 0.16,
+      wallHeight: 5.9 * s,
+      wallThick: 0.32 * s,
+      hasSecondStory: true,
+      secondStoryFloorOffset: 2.72 * s,
+      secondStoryDeck: {
+        minX: -5.25 * s,
+        maxX: 5.25 * s,
+        minZ: -4.25 * s,
+        maxZ: 0.35 * s,
+      },
+      staircase: {
+        minX: 3.55 * s,
+        maxX: 5.15 * s,
+        bottomZ: 3.25 * s,
+        topZ: 0.35 * s,
+        bottomY: 0.16 * s,
+        topY: 2.72 * s,
+      },
+    };
+  }
+  if (
+    lowerName.includes('greengrocer') ||
+    lowerName.includes('grocer') ||
+    lowerName.includes('produce shop') ||
+    lowerNotes.includes('greengrocer')
+  ) {
+    return {
+      buildingType: 'greengrocer',
+      halfW: 5.8 * s,
+      halfD: 4.8 * s,
+      doorHalfW: 1.35 * s,
+      floorOffset: 0.16,
+      wallHeight: 6.0 * s,
+      wallThick: 0.34 * s,
+      hasSecondStory: true,
+      secondStoryFloorOffset: 2.75 * s,
+      secondStoryDeck: {
+        minX: -5.45 * s,
+        maxX: 5.45 * s,
+        minZ: -4.45 * s,
+        maxZ: 0.35 * s,
+      },
+      staircase: {
+        minX: -5.35 * s,
+        maxX: -3.75 * s,
+        bottomZ: 3.35 * s,
+        topZ: 0.35 * s,
+        bottomY: 0.16 * s,
+        topY: 2.75 * s,
+      },
+    };
+  }
+  if (
+    lowerName.includes('scifi') ||
+    lowerName.includes('sci-fi') ||
+    lowerName.includes('cyber') ||
+    lowerName.includes('outpost') ||
+    lowerName.includes('command center') ||
+    lowerNotes.includes('scifibuilding')
+  ) {
     return {
       buildingType: 'scifiBuilding',
       halfW: 6.4 * s,
@@ -2068,7 +2287,13 @@ export function getWalkInBuildingSpec(ent: {
       },
     };
   }
-  if (lowerName.includes('modern') || lowerName.includes('gallery') || lowerName.includes('penthouse') || lowerName.includes('lodge') || lowerNotes.includes('modernbuilding')) {
+  if (
+    lowerName.includes('modern') ||
+    lowerName.includes('gallery') ||
+    lowerName.includes('penthouse') ||
+    /\blodge\b/.test(lowerName) ||
+    lowerNotes.includes('modernbuilding')
+  ) {
     return {
       buildingType: 'modernBuilding',
       halfW: 6.4 * s,
@@ -2095,7 +2320,11 @@ export function getWalkInBuildingSpec(ent: {
       },
     };
   }
-  if (lowerName.includes('temple') || lowerName.includes('shrine') || lowerName.includes('sanctum') || lowerNotes.includes('stoneshrine') || lowerNotes.includes('temple')) {
+  if (
+    /\b(temple|shrine|sanctum)\b/.test(lowerName) ||
+    lowerNotes.includes('stoneshrine') ||
+    lowerNotes.includes('temple')
+  ) {
     return {
       buildingType: 'stoneShrine',
       halfW: 5.6 * s,
@@ -2107,11 +2336,7 @@ export function getWalkInBuildingSpec(ent: {
     };
   }
   if (
-    lowerName.includes('cottage') ||
-    lowerName.includes('cabin') ||
-    lowerName.includes('house') ||
-    lowerName.includes('manor') ||
-    lowerName.includes('hall') ||
+    /\b(cottage|cabin|house|manor|hall|homestead|farmhouse|shop)\b/.test(lowerName) ||
     lowerNotes.includes('cottage') ||
     ent.propPreset === 'cottage'
   ) {
@@ -2138,6 +2363,55 @@ export function getWalkInBuildingSpec(ent: {
         topZ: 0.35 * s,
         bottomY: 0.16 * s,
         topY: 2.70 * s,
+      },
+    };
+  }
+
+  if (
+    lowerName.includes('castle') ||
+    lowerName.includes('keep') ||
+    lowerName.includes('fortress') ||
+    lowerNotes.includes('castle')
+  ) {
+    return {
+      buildingType: 'castle',
+      halfW: 9.2 * s,
+      halfD: 11.2 * s,
+      doorHalfW: 2.4 * s,
+      floorOffset: 0.16,
+      wallHeight: 7.6 * s,
+      wallThick: 0.52 * s,
+      hasSecondStory: true,
+      secondStoryFloorOffset: 3.8 * s,
+      secondStoryDeck: {
+        minX: 3.4 * s,
+        maxX: 8.2 * s,
+        minZ: -9.8 * s,
+        maxZ: -3.4 * s,
+      },
+      staircase: {
+        minX: 6.0 * s,
+        maxX: 7.8 * s,
+        bottomZ: 1.5 * s,
+        topZ: -3.4 * s,
+        bottomY: 0.16,
+        topY: 3.8 * s,
+      },
+      hasDungeon: true,
+      dungeonFloorOffset: -5.8 * s,
+      dungeonDeck: {
+        minX: -8.2 * s,
+        maxX: 8.2 * s,
+        minZ: -10.2 * s,
+        maxZ: 1.2 * s,
+      },
+      dungeonStaircase: {
+        minX: -7.8 * s,
+        maxX: -5.8 * s,
+        topZ: 1.6 * s,
+        bottomZ: -4.6 * s,
+        topY: 0.16,
+        bottomY: -5.8 * s,
       },
     };
   }
@@ -3055,6 +3329,22 @@ interface CachedHeightSurface {
     bottomY: number;
     topY: number;
   };
+  hasDungeon?: boolean;
+  dungeonFloorOffset?: number;
+  dungeonDeck?: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  };
+  dungeonStaircase?: {
+    minX: number;
+    maxX: number;
+    topZ: number;
+    bottomZ: number;
+    topY: number;
+    bottomY: number;
+  };
 }
 
 interface CachedLevelSurfacesEntry {
@@ -3190,6 +3480,10 @@ function getCachedLevelHeightSurfaces(level: GameLevel): CachedHeightSurface[] {
         secondStoryFloorOffset: walkInSpec.secondStoryFloorOffset,
         secondStoryDeck: walkInSpec.secondStoryDeck,
         staircase: walkInSpec.staircase,
+        hasDungeon: walkInSpec.hasDungeon,
+        dungeonFloorOffset: walkInSpec.dungeonFloorOffset,
+        dungeonDeck: walkInSpec.dungeonDeck,
+        dungeonStaircase: walkInSpec.dungeonStaircase,
       });
     }
   }
@@ -3371,6 +3665,44 @@ export function sampleLevelHeight(level: GameLevel, x: number, z: number, actorY
         }
       }
 
+      // 3. Subterranean Dungeon Staircase & Dungeon Floor Deck check
+      if (surf.hasDungeon && surf.dungeonStaircase && surf.dungeonDeck) {
+        const dst = surf.dungeonStaircase;
+        const ddeck = surf.dungeonDeck;
+        const dungeonFloorY = buildingGroundY + (surf.dungeonFloorOffset ?? -5.8 * surf.s);
+
+        // Dungeon stairs: topZ is at courtyard/hall ground level (topY), bottomZ is at dungeon floor (bottomY)
+        if (
+          lx >= Math.min(dst.minX, dst.maxX) - 0.25 &&
+          lx <= Math.max(dst.minX, dst.maxX) + 0.25 &&
+          lz >= Math.min(dst.topZ, dst.bottomZ) - 0.25 &&
+          lz <= Math.max(dst.topZ, dst.bottomZ) + 0.25
+        ) {
+          const run = dst.bottomZ - dst.topZ;
+          const t = Math.max(0, Math.min(1, (lz - dst.topZ) / (Math.abs(run) > 0.001 ? run : 1)));
+          const stairY = buildingGroundY + (dst.topY + (dst.bottomY - dst.topY) * t);
+          if (actorY !== undefined && actorY <= groundFloorY + 0.25) {
+            return stairY;
+          }
+          if (actorY === undefined) {
+            h = Math.max(h, stairY);
+            continue;
+          }
+        }
+
+        // Dungeon Floor Deck
+        if (
+          lx >= ddeck.minX - 0.15 &&
+          lx <= ddeck.maxX + 0.15 &&
+          lz >= ddeck.minZ - 0.15 &&
+          lz <= ddeck.maxZ + 0.15
+        ) {
+          if (actorY !== undefined && actorY <= groundFloorY - 0.6) {
+            return dungeonFloorY;
+          }
+        }
+      }
+
       h = Math.max(h, groundFloorY);
     }
   }
@@ -3384,10 +3716,14 @@ export function sampleLevelHeight(level: GameLevel, x: number, z: number, actorY
  */
 export function getEntitySpawnGroundY(
   level: GameLevel,
-  ent: { kind?: string; name?: string; notes?: string; scale?: number; rotation?: number; elevationY?: number },
+  ent: { kind?: string; name?: string; notes?: string; scale?: number; rotation?: number; elevationY?: number; spawnInCave?: boolean },
   wx: number,
   wz: number
 ): number {
+  if (ent.spawnInCave && level.terrain?.caves?.length) {
+    const caveCheck = sampleCaveBoundsAt(level.terrain, wx, wz, -24.0);
+    if (caveCheck.inside) return caveCheck.floorY;
+  }
   if (ent.kind === 'prop') {
     const isRope = isRopeBridgeEntity(ent);
     const isStone = !isRope && isStoneArchBridgeEntity(ent);

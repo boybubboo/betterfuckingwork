@@ -26,6 +26,7 @@ import {
   applyBotwStyleToObject,
   getSharedBotwUniforms,
 } from '../rendering/botwStyleUtils';
+import { isIOSDevice } from '../rendering/webglUtils';
 import {
   createCurvedLeafGeometry,
   getFallingLeafSpriteTexture,
@@ -2879,8 +2880,17 @@ export function buildDistantVista(
 ): THREE.Group | Promise<THREE.Group | null> {
   const vistaGroup = new THREE.Group();
   const preset: VistaPresetId = level.vistaPreset ?? 'alpineValley';
-  const baseDensity = THREE.MathUtils.clamp(level.vistaDensity ?? 0.85, 0.1, 1.5);
-  const treeDensity = THREE.MathUtils.clamp(level.vistaTreeDensity ?? baseDensity, 0, 1.5);
+  const isIOS = isIOSDevice();
+  const baseDensity = THREE.MathUtils.clamp(
+    level.vistaDensity ?? 0.85,
+    0.1,
+    isIOS ? 0.42 : 1.5
+  );
+  const treeDensity = THREE.MathUtils.clamp(
+    level.vistaTreeDensity ?? baseDensity,
+    0,
+    isIOS ? 0.36 : 1.5
+  );
   const mountainScale = THREE.MathUtils.clamp(level.vistaMountainScale ?? 1.0, 0, 1.8);
   const treeScaleMult = THREE.MathUtils.clamp(level.vistaTreeScale ?? 1.0, 0.5, 2.2);
   const vistaDistOffset = THREE.MathUtils.clamp(level.vistaDistance ?? 0, -40, 280);
@@ -2930,8 +2940,8 @@ export function buildDistantVista(
       label: 'vistaTerrain',
       run: () => {
         // 1. High-Resolution Continuous Polar-Grid Distant Foothills, Stratified Ledges & Alpine Mountain Ring
-        const radialSegs = 40;
-        const angSegs = 180;
+        const radialSegs = isIOS ? 22 : 40;
+        const angSegs = isIOS ? 88 : 180;
         const vPos = new Float32Array((radialSegs + 1) * (angSegs + 1) * 3);
         const vCol = new Float32Array((radialSegs + 1) * (angSegs + 1) * 3);
         const vIdx: number[] = [];

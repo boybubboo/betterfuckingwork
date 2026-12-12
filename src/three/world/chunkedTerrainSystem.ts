@@ -11,6 +11,7 @@ import {
   type CavePortalCutout,
 } from '../../utils/terrain';
 import { disposeObjectBVH, initBvhAcceleration } from '../gameplay/bvhAcceleration';
+import { isIOSDevice } from '../rendering/webglUtils';
 
 export interface TerrainWorldMapContext {
   worldMap?: WorldMapData;
@@ -39,11 +40,7 @@ export const TERRAIN_CHUNK_GRID = 8; // 8x8 = 64 chunks
 export const TERRAIN_CHUNK_CELLS = 72; // divisible cleanly by 1 (LOD0), 2 (LOD1), and 4 (LOD2) for smooth riverbanks & hollows
 export const TERRAIN_RENDER_SIZE = TERRAIN_CHUNK_GRID * TERRAIN_CHUNK_CELLS; // 576
 
-const CHUNK_STRIDE = TERRAIN_CHUNK_CELLS + 1; // 73
-const SURFACE_VERT_COUNT = CHUNK_STRIDE * CHUNK_STRIDE; // 5329
-const SKIRT_EDGE_LEN = CHUNK_STRIDE; // 73 per edge
 const SKIRT_DROP_METERS = 1.65;
-const TOTAL_CHUNK_VERTS = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN * 4; // 5621 (fits cleanly in Uint16Array)
 
 interface LodRange {
   start: number;
@@ -55,18 +52,23 @@ interface SharedChunkIndexBundle {
   ranges: [LodRange, LodRange, LodRange];
 }
 
-let _sharedChunkIndexBundle: SharedChunkIndexBundle | null = null;
+const _sharedChunkIndexBundles = new Map<number, SharedChunkIndexBundle>();
 
-function buildSharedChunkIndexBundle(): SharedChunkIndexBundle {
-  if (_sharedChunkIndexBundle) return _sharedChunkIndexBundle;
+function buildSharedChunkIndexBundle(chunkCells: number = TERRAIN_CHUNK_CELLS): SharedChunkIndexBundle {
+  const cached = _sharedChunkIndexBundles.get(chunkCells);
+  if (cached) return cached;
+
+  const chunkStride = chunkCells + 1;
+  const surfaceVertCount = chunkStride * chunkStride;
+  const skirtEdgeLen = chunkStride;
 
   const indices: number[] = [];
   const ranges: LodRange[] = [];
 
-  const skirtTopStart = SURFACE_VERT_COUNT;
-  const skirtBottomStart = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN;
-  const skirtLeftStart = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN * 2;
-  const skirtRightStart = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN * 3;
+  const skirtTopStart = surfaceVertCount;
+  const skirtBottomStart = surfaceVertCount + skirtEdgeLen;
+  const skirtLeftStart = surfaceVertCount + skirtEdgeLen * 2;
+  const skirtRightStart = surfaceVertCount + skirtEdgeLen * 3;
 
   const strides = [1, 2, 4] as const;
   for (let lod = 0; lod < strides.length; lod++) {
@@ -74,11 +76,11 @@ function buildSharedChunkIndexBundle(): SharedChunkIndexBundle {
     const start = indices.length;
 
     // 1. Checkerboard alternating-diagonal surface quads
-    for (let r = 0; r < TERRAIN_CHUNK_CELLS; r += s) {
+    for (let r = 0; r < chunkCells; r += s) {
       const rNext = r + s;
-      const rowA = r * CHUNK_STRIDE;
-      const rowB = rNext * CHUNK_STRIDE;
-      for (let c = 0; c < TERRAIN_CHUNK_CELLS; c += s) {
+      const rowA = r * chunkStride;
+      const rowB = rNext * chunkStride;
+      for (let c = 0; c < chunkCells; c += s) {
         const a = rowA + c;
         const b = a + s;
         const p = rowB + c;
@@ -93,16 +95,16 @@ function buildSharedChunkIndexBundle(): SharedChunkIndexBundle {
 
     // 2. Four seam-hiding downward skirts around chunk perimeter
     // North edge (r = 0, outward normal -Z): surface c -> c+s, skirt dropped -Y
-    for (let c = 0; c < TERRAIN_CHUNK_CELLS; c += s) {
+    for (let c = 0; c < chunkCells; c += s) {
       const t0 = c;
       const t1 = c + s;
       const s0 = skirtTopStart + c;
       const s1 = skirtTopStart + c + s;
       indices.push(t0, t1, s0, t1, s1, s0);
     }
-    // South edge (r = TERRAIN_CHUNK_CELLS, outward normal +Z)
-    const botRowOffset = TERRAIN_CHUNK_CELLS * CHUNK_STRIDE;
-    for (let c = 0; c < TERRAIN_CHUNK_CELLS; c += s) {
+    // South edge (r = chunkCells, outward normal +Z)
+    const botRowOffset = chunkCells * chunkStride;
+    for (let c = 0; c < chunkCells; c += s) {
       const t0 = botRowOffset + c;
       const t1 = botRowOffset + c + s;
       const s0 = skirtBottomStart + c;
@@ -110,17 +112,17 @@ function buildSharedChunkIndexBundle(): SharedChunkIndexBundle {
       indices.push(t0, s0, t1, t1, s0, s1);
     }
     // West edge (c = 0, outward normal -X)
-    for (let r = 0; r < TERRAIN_CHUNK_CELLS; r += s) {
-      const t0 = r * CHUNK_STRIDE;
-      const t1 = (r + s) * CHUNK_STRIDE;
+    for (let r = 0; r < chunkCells; r += s) {
+      const t0 = r * chunkStride;
+      const t1 = (r + s) * chunkStride;
       const s0 = skirtLeftStart + r;
       const s1 = skirtLeftStart + r + s;
       indices.push(t0, s0, t1, t1, s0, s1);
     }
-    // East edge (c = TERRAIN_CHUNK_CELLS, outward normal +X)
-    for (let r = 0; r < TERRAIN_CHUNK_CELLS; r += s) {
-      const t0 = r * CHUNK_STRIDE + TERRAIN_CHUNK_CELLS;
-      const t1 = (r + s) * CHUNK_STRIDE + TERRAIN_CHUNK_CELLS;
+    // East edge (c = chunkCells, outward normal +X)
+    for (let r = 0; r < chunkCells; r += s) {
+      const t0 = r * chunkStride + chunkCells;
+      const t1 = (r + s) * chunkStride + chunkCells;
       const s0 = skirtRightStart + r;
       const s1 = skirtRightStart + r + s;
       indices.push(t0, t1, s0, t1, s1, s0);
@@ -131,11 +133,12 @@ function buildSharedChunkIndexBundle(): SharedChunkIndexBundle {
 
   const indexArray = new Uint16Array(indices);
   const indexAttr = new THREE.BufferAttribute(indexArray, 1);
-  _sharedChunkIndexBundle = {
+  const bundle: SharedChunkIndexBundle = {
     indexAttr,
     ranges: [ranges[0], ranges[1], ranges[2]],
   };
-  return _sharedChunkIndexBundle;
+  _sharedChunkIndexBundles.set(chunkCells, bundle);
+  return bundle;
 }
 
 interface TerrainChunkNode {
@@ -348,15 +351,20 @@ function isSkirtSegmentInArchPortal(
 
 function buildFilteredChunkIndexBundle(
   positions: Float32Array,
-  cutouts: CavePortalCutout[]
+  cutouts: CavePortalCutout[],
+  chunkCells: number = TERRAIN_CHUNK_CELLS
 ): { indexAttr: THREE.BufferAttribute; ranges: [LodRange, LodRange, LodRange] } {
+  const chunkStride = chunkCells + 1;
+  const surfaceVertCount = chunkStride * chunkStride;
+  const skirtEdgeLen = chunkStride;
+
   const indices: number[] = [];
   const ranges: LodRange[] = [];
 
-  const skirtTopStart = SURFACE_VERT_COUNT;
-  const skirtBottomStart = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN;
-  const skirtLeftStart = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN * 2;
-  const skirtRightStart = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN * 3;
+  const skirtTopStart = surfaceVertCount;
+  const skirtBottomStart = surfaceVertCount + skirtEdgeLen;
+  const skirtLeftStart = surfaceVertCount + skirtEdgeLen * 2;
+  const skirtRightStart = surfaceVertCount + skirtEdgeLen * 3;
 
   const clipBufA: PortalClipVert[] = new Array(8);
   const clipBufB: PortalClipVert[] = new Array(8);
@@ -553,11 +561,11 @@ function buildFilteredChunkIndexBundle(
     const s = strides[lod];
     const start = indices.length;
 
-    for (let r = 0; r < TERRAIN_CHUNK_CELLS; r += s) {
+    for (let r = 0; r < chunkCells; r += s) {
       const rNext = r + s;
-      const rowA = r * CHUNK_STRIDE;
-      const rowB = rNext * CHUNK_STRIDE;
-      for (let c = 0; c < TERRAIN_CHUNK_CELLS; c += s) {
+      const rowA = r * chunkStride;
+      const rowB = rNext * chunkStride;
+      for (let c = 0; c < chunkCells; c += s) {
         const a = rowA + c;
         const b = a + s;
         const p = rowB + c;
@@ -572,7 +580,7 @@ function buildFilteredChunkIndexBundle(
       }
     }
 
-    for (let c = 0; c < TERRAIN_CHUNK_CELLS; c += s) {
+    for (let c = 0; c < chunkCells; c += s) {
       const t0 = c;
       const t1 = c + s;
       if (isSkirtEdgeInCutout(t0, t1)) continue;
@@ -580,8 +588,8 @@ function buildFilteredChunkIndexBundle(
       const s1 = skirtTopStart + c + s;
       indices.push(t0, t1, s0, t1, s1, s0);
     }
-    const botRowOffset = TERRAIN_CHUNK_CELLS * CHUNK_STRIDE;
-    for (let c = 0; c < TERRAIN_CHUNK_CELLS; c += s) {
+    const botRowOffset = chunkCells * chunkStride;
+    for (let c = 0; c < chunkCells; c += s) {
       const t0 = botRowOffset + c;
       const t1 = botRowOffset + c + s;
       if (isSkirtEdgeInCutout(t0, t1)) continue;
@@ -589,17 +597,17 @@ function buildFilteredChunkIndexBundle(
       const s1 = skirtBottomStart + c + s;
       indices.push(t0, s0, t1, t1, s0, s1);
     }
-    for (let r = 0; r < TERRAIN_CHUNK_CELLS; r += s) {
-      const t0 = r * CHUNK_STRIDE;
-      const t1 = (r + s) * CHUNK_STRIDE;
+    for (let r = 0; r < chunkCells; r += s) {
+      const t0 = r * chunkStride;
+      const t1 = (r + s) * chunkStride;
       if (isSkirtEdgeInCutout(t0, t1)) continue;
       const s0 = skirtLeftStart + r;
       const s1 = skirtLeftStart + r + s;
       indices.push(t0, s0, t1, t1, s0, s1);
     }
-    for (let r = 0; r < TERRAIN_CHUNK_CELLS; r += s) {
-      const t0 = r * CHUNK_STRIDE + TERRAIN_CHUNK_CELLS;
-      const t1 = (r + s) * CHUNK_STRIDE + TERRAIN_CHUNK_CELLS;
+    for (let r = 0; r < chunkCells; r += s) {
+      const t0 = r * chunkStride + chunkCells;
+      const t1 = (r + s) * chunkStride + chunkCells;
       if (isSkirtEdgeInCutout(t0, t1)) continue;
       const s0 = skirtRightStart + r;
       const s1 = skirtRightStart + r + s;
@@ -630,6 +638,12 @@ export class ChunkedTerrainSystem {
   public readonly group: THREE.Group;
   public readonly worldRadius: number;
   public readonly renderStep: number;
+  public readonly terrainRenderSize: number;
+  private readonly chunkCells: number;
+  private readonly chunkStride: number;
+  private readonly surfaceVertCount: number;
+  private readonly skirtEdgeLen: number;
+  private readonly totalChunkVerts: number;
   private readonly chunks: TerrainChunkNode[] = [];
   private readonly sharedIndices: SharedChunkIndexBundle;
   private lastCamX = Number.NaN;
@@ -650,8 +664,15 @@ export class ChunkedTerrainSystem {
     this.material = material;
     this.isFreeform = isFreeform;
     this.worldRadius = worldRadius;
-    this.renderStep = (2 * worldRadius) / TERRAIN_RENDER_SIZE;
-    this.sharedIndices = buildSharedChunkIndexBundle();
+    // On iOS Safari/WebKit, 36 cells/chunk (divisible by 1, 2, 4) cuts terrain CPU+GPU vertex memory by 73% (~55MB saved)
+    this.chunkCells = isIOSDevice() ? 36 : TERRAIN_CHUNK_CELLS;
+    this.chunkStride = this.chunkCells + 1;
+    this.surfaceVertCount = this.chunkStride * this.chunkStride;
+    this.skirtEdgeLen = this.chunkStride;
+    this.totalChunkVerts = this.surfaceVertCount + this.skirtEdgeLen * 4;
+    this.terrainRenderSize = TERRAIN_CHUNK_GRID * this.chunkCells;
+    this.renderStep = (2 * worldRadius) / this.terrainRenderSize;
+    this.sharedIndices = buildSharedChunkIndexBundle(this.chunkCells);
 
     const chunkWorldSpan = (2 * worldRadius) / TERRAIN_CHUNK_GRID;
     const isWorldMap = worldMapContext?.mode === 'worldMap' && Boolean(worldMapContext.worldMap);
@@ -675,14 +696,15 @@ export class ChunkedTerrainSystem {
           if (nearX * nearX + nearZ * nearZ > shorePadSq) continue;
         }
 
-        const positions = new Float32Array(TOTAL_CHUNK_VERTS * 3);
-        const normals = new Float32Array(TOTAL_CHUNK_VERTS * 3);
-        const colors = new Float32Array(TOTAL_CHUNK_VERTS * 3);
-        const w0 = new Float32Array(TOTAL_CHUNK_VERTS * 4);
-        const w1 = new Float32Array(TOTAL_CHUNK_VERTS * 3);
-        const w2 = new Float32Array(TOTAL_CHUNK_VERTS * 3);
-        const weather0 = new Float32Array(TOTAL_CHUNK_VERTS * 4);
-        const weather1 = new Float32Array(TOTAL_CHUNK_VERTS * 3);
+        const totalVerts = this.totalChunkVerts;
+        const positions = new Float32Array(totalVerts * 3);
+        const normals = new Float32Array(totalVerts * 3);
+        const colors = new Float32Array(totalVerts * 3);
+        const w0 = new Float32Array(totalVerts * 4);
+        const w1 = new Float32Array(totalVerts * 3);
+        const w2 = new Float32Array(totalVerts * 3);
+        const weather0 = new Float32Array(totalVerts * 4);
+        const weather1 = new Float32Array(totalVerts * 3);
 
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -858,14 +880,14 @@ export class ChunkedTerrainSystem {
     const chunk = this.chunks.find((c) => c.cx === cx && c.cz === cz);
     if (!chunk) return IslandTerrain.seaFloor;
     const lc = Math.min(
-      TERRAIN_CHUNK_CELLS,
-      Math.max(0, Math.round((u * TERRAIN_CHUNK_GRID - cx) * TERRAIN_CHUNK_CELLS))
+      this.chunkCells,
+      Math.max(0, Math.round((u * TERRAIN_CHUNK_GRID - cx) * this.chunkCells))
     );
     const lr = Math.min(
-      TERRAIN_CHUNK_CELLS,
-      Math.max(0, Math.round((v * TERRAIN_CHUNK_GRID - cz) * TERRAIN_CHUNK_CELLS))
+      this.chunkCells,
+      Math.max(0, Math.round((v * TERRAIN_CHUNK_GRID - cz) * this.chunkCells))
     );
-    return chunk.positions[(lr * CHUNK_STRIDE + lc) * 3 + 1];
+    return chunk.positions[(lr * this.chunkStride + lc) * 3 + 1];
   }
 
   private populateChunk(
@@ -905,8 +927,11 @@ export class ChunkedTerrainSystem {
     }
 
     const { positions, normals, colors, w0, w1, w2, weather0, weather1 } = chunk;
-    const globalRowStart = chunk.cz * TERRAIN_CHUNK_CELLS;
-    const globalColStart = chunk.cx * TERRAIN_CHUNK_CELLS;
+    const chunkCells = this.chunkCells;
+    const chunkStride = this.chunkStride;
+    const terrainRenderSize = this.terrainRenderSize;
+    const globalRowStart = chunk.cz * chunkCells;
+    const globalColStart = chunk.cx * chunkCells;
 
     let minY = Infinity;
     let maxY = -Infinity;
@@ -967,16 +992,16 @@ export class ChunkedTerrainSystem {
       return archCutouts.length > 0 ? samplePortalAdjustedH(wx, wz) : sampleTerrainHeight(terrain, wx, wz);
     };
 
-    for (let lr = 0; lr < CHUNK_STRIDE; lr++) {
+    for (let lr = 0; lr < chunkStride; lr++) {
       const grow = globalRowStart + lr;
       const vz = -worldRadius + grow * step;
-      const srcFZ = (grow / TERRAIN_RENDER_SIZE) * srcSize;
+      const srcFZ = (grow / terrainRenderSize) * srcSize;
       const baseR = Math.round(srcFZ);
 
-      for (let lc = 0; lc < CHUNK_STRIDE; lc++) {
+      for (let lc = 0; lc < chunkStride; lc++) {
         const gcol = globalColStart + lc;
         const vx = -worldRadius + gcol * step;
-        const idx = lr * CHUNK_STRIDE + lc;
+        const idx = lr * chunkStride + lc;
 
         let h: number;
         let wmSample: WorldMapSample | null = null;
@@ -1010,7 +1035,7 @@ export class ChunkedTerrainSystem {
         normals[idx * 3 + 1] = ny * invLen;
         normals[idx * 3 + 2] = nz * invLen;
 
-        const srcFX = (gcol / TERRAIN_RENDER_SIZE) * srcSize;
+        const srcFX = (gcol / terrainRenderSize) * srcSize;
         const baseC = Math.round(srcFX);
 
         const centerL = terrain.layers[baseR * srcWidth + baseC] ?? 0;
@@ -1199,22 +1224,22 @@ export class ChunkedTerrainSystem {
       weather1[dstIdx * 3 + 2] = weather1[srcIdx * 3 + 2];
     };
 
-    const skirtTopStart = SURFACE_VERT_COUNT;
-    const skirtBottomStart = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN;
-    const skirtLeftStart = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN * 2;
-    const skirtRightStart = SURFACE_VERT_COUNT + SKIRT_EDGE_LEN * 3;
-    const botRowOff = TERRAIN_CHUNK_CELLS * CHUNK_STRIDE;
+    const skirtTopStart = this.surfaceVertCount;
+    const skirtBottomStart = this.surfaceVertCount + this.skirtEdgeLen;
+    const skirtLeftStart = this.surfaceVertCount + this.skirtEdgeLen * 2;
+    const skirtRightStart = this.surfaceVertCount + this.skirtEdgeLen * 3;
+    const botRowOff = chunkCells * chunkStride;
 
-    for (let i = 0; i < CHUNK_STRIDE; i++) {
+    for (let i = 0; i < chunkStride; i++) {
       copySkirtVertex(i, skirtTopStart + i);
       copySkirtVertex(botRowOff + i, skirtBottomStart + i);
-      copySkirtVertex(i * CHUNK_STRIDE, skirtLeftStart + i);
-      copySkirtVertex(i * CHUNK_STRIDE + TERRAIN_CHUNK_CELLS, skirtRightStart + i);
+      copySkirtVertex(i * chunkStride, skirtLeftStart + i);
+      copySkirtVertex(i * chunkStride + chunkCells, skirtRightStart + i);
     }
 
     // Punch clean cave entrance portals on chunks overlapping open cave mouths while sharing indices everywhere else
     if (chunkCutouts.length > 0) {
-      const bundle = buildFilteredChunkIndexBundle(positions, chunkCutouts);
+      const bundle = buildFilteredChunkIndexBundle(positions, chunkCutouts, chunkCells);
       chunk.customRanges = bundle.ranges;
       chunk.geometry.setIndex(bundle.indexAttr);
       const rActive = bundle.ranges[chunk.currentLod];

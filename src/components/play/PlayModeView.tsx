@@ -34,6 +34,7 @@ import {
   type PlatformerStepResult,
 } from '../../three/gameplay/platformerRuntime';
 import { PlayerBuildingRuntime } from '../../three/architecture/playerBuildingRuntime';
+import { buildVillageStreetBuntingGroup } from '../../three/architecture/storybookBuildingDetails';
 import { PlayerBuilderDock } from './PlayerBuilderDock';
 import {
   InGameWorldBuilderRuntime,
@@ -61,6 +62,7 @@ import {
 } from '../../types/maker';
 import type { VoiceInferenceContext } from '../../utils/audio/gibberishSpeech';
 import {
+  Backpack,
   Flame,
   Play,
   Sparkles,
@@ -2147,10 +2149,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   useEffect(() => {
     const onResizeWindow = () => {
-      setViewSize({ w: window.innerWidth, h: window.innerHeight });
+      const vv = window.visualViewport;
+      setViewSize({
+        w: Math.round(vv?.width ?? window.innerWidth),
+        h: Math.round(vv?.height ?? window.innerHeight),
+      });
     };
     window.addEventListener('resize', onResizeWindow);
-    return () => window.removeEventListener('resize', onResizeWindow);
+    window.addEventListener('orientationchange', onResizeWindow);
+    window.visualViewport?.addEventListener('resize', onResizeWindow);
+    return () => {
+      window.removeEventListener('resize', onResizeWindow);
+      window.removeEventListener('orientationchange', onResizeWindow);
+      window.visualViewport?.removeEventListener('resize', onResizeWindow);
+    };
   }, []);
 
   const [gamepadSettings, setGamepadSettings] = useState<GamepadSettings>(() =>
@@ -2909,7 +2921,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
     const sun = new THREE.DirectionalLight('#FFF5E0', 1.85);
     sun.castShadow = !isSoftwareGl;
-    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.mapSize.set(isIOS ? 512 : 1024, isIOS ? 512 : 1024);
     sun.shadow.camera.left = -36;
     sun.shadow.camera.right = 36;
     sun.shadow.camera.top = 36;
@@ -3007,6 +3019,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     const isDrivingLevel = activeLevel.gameplayMode === 'driving';
     const canOrbit = camMode !== 'sideScroll' && !isDrivingLevel;
     let draggingCam = false;
+    let camPointerId: number | null = null;
     let lastCamX = 0;
     let lastCamY = 0;
     let buildDownX = 0;
@@ -3114,7 +3127,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         return;
       }
       if (!canOrbit) return;
+      if (draggingCam && camPointerId !== null && camPointerId !== e.pointerId) return;
       draggingCam = true;
+      camPointerId = e.pointerId;
       lastCamX = e.clientX;
       lastCamY = e.clientY;
     };
@@ -3248,6 +3263,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
       }
       if (!draggingCam || !canOrbit) return;
+      if (camPointerId !== null && e.pointerId !== camPointerId) return;
       const dx = e.clientX - lastCamX;
       const dy = e.clientY - lastCamY;
       lastCamX = e.clientX;
@@ -3316,7 +3332,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       if (worldBuilder?.isActive()) {
         worldBuilder.endPrimaryPointerAction();
       }
+      if (e && camPointerId !== null && e.pointerId !== camPointerId && !playerBuilder?.isActive() && !worldBuilder?.isActive()) {
+        return;
+      }
       draggingCam = false;
+      camPointerId = null;
       buildDownButton = -1;
       buildPanModifier = false;
       buildDragged = false;
@@ -3375,12 +3395,25 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       );
     };
 
+    let gpuContextLost = false;
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      gpuContextLost = true;
+      console.warn('PlayMode WebGL context lost; pausing render until restored.');
+    };
+    const onContextRestored = () => {
+      gpuContextLost = false;
+      console.info('PlayMode WebGL context restored.');
+    };
+
     dom.addEventListener('pointerdown', onPointerDown);
     dom.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
     dom.addEventListener('wheel', onWheel, { passive: false });
+    dom.addEventListener('webglcontextlost', onContextLost, false);
+    dom.addEventListener('webglcontextrestored', onContextRestored, false);
 
     const showToast = (msg: string) => {
       setToast(msg);
@@ -3462,7 +3495,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     const _scratchPuffMat4 = new THREE.Matrix4();
 
     const bootAndRun = async () => {
-      // Allow unmounted editor WebGL/WebGPU buffers & React commit to settle before allocating Play Mode GPU memory
+      // Allow unmounted editor WebGL/WebGPU buffers & React commit to settle before allocating Play Mode GPU memory.
+      // On iOS Safari/WebKit, give the GPU process a brief grace window to reclaim the unmounted Editor context.
+      if (isIOS) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 180));
+        if (disposed) return;
+      }
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       );
@@ -3471,7 +3509,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       const initHardwareWebGLFallback = async () => {
         if (disposed) return false;
         dom.removeEventListener('pointerdown', onPointerDown);
+        dom.removeEventListener('contextmenu', onContextMenu);
         dom.removeEventListener('wheel', onWheel);
+        dom.removeEventListener('webglcontextlost', onContextLost);
+        dom.removeEventListener('webglcontextrestored', onContextRestored);
         try {
           renderer.dispose();
         } catch {
@@ -3486,8 +3527,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         dom.addEventListener('pointerdown', onPointerDown);
         dom.addEventListener('contextmenu', onContextMenu);
         dom.addEventListener('wheel', onWheel, { passive: false });
+        dom.addEventListener('webglcontextlost', onContextLost, false);
+        dom.addEventListener('webglcontextrestored', onContextRestored, false);
         try {
           await initMakerRenderer(renderer);
+          gpuContextLost = false;
           return true;
         } catch (fallbackErr) {
           console.error('PlayMode WebGL fallback renderer init failed:', fallbackErr);
@@ -3516,7 +3560,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (disposed) return;
 
-      const backend = renderer.backend as { isWebGPUBackend?: boolean } | undefined;
+      const backend = renderer.backend as
+        | { isWebGPUBackend?: boolean; device?: GPUDevice }
+        | undefined;
+      if (backend?.isWebGPUBackend === true && backend.device?.lost) {
+        void backend.device.lost.then((info) => {
+          if (disposed || info.reason === 'destroyed') return;
+          console.warn('PlayMode WebGPU device lost:', info.reason, info.message);
+          gpuContextLost = true;
+        });
+      }
       const pointLightCount = activeLevel.entities.filter((e) => e.kind === 'light').length;
       const hasCaveLights = (activeLevel.terrain?.caves?.length ?? 0) > 0;
       if (backend?.isWebGPUBackend === true && !isSoftwareGl) {
@@ -3527,7 +3580,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           renderer.drawingPipeline = createOptInMeshletPipeline(renderer);
         }
       }
-      envTex = setupSceneEnvironment(scene, renderer);
+      // On iOS open-world levels, applyAtmosphere builds the outdoor sky PMREM right after, so avoid allocating a throwaway RoomEnvironment cubemap
+      envTex = isIOS && env === 'openWorld' ? null : setupSceneEnvironment(scene, renderer);
       postPipeline = new PostProcessingPipeline(
         renderer,
         scene,
@@ -3663,31 +3717,17 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       if (disposed) return;
 
       currentAtmoRef = applyAtmosphere(scene, sun, hemi, activeLevel, renderer);
+      // Dispose the initial RoomEnvironment cubemap immediately if applyAtmosphere replaced it with the outdoor sky PMREM
+      if (envTex && scene.environment !== envTex) {
+        envTex.dispose();
+        envTex = null;
+      }
       applyAtmosphereQualityToScene(scene, liveQualityValuesRef.current.terrainQuality);
       islandAbort = new AbortController();
       const islandHandles = buildIslandMesh(activeLevel, activeAssets, isSoftwareGl, {
         deferFoliage: true,
         deferFoliageSignal: islandAbort.signal,
         terrainQuality: liveQualityValuesRef.current.terrainQuality,
-        ...(isIOS
-          ? {
-              onDeferredBatchReady: async (obj: THREE.Object3D) => {
-                if (disposed) return;
-                try {
-                  if (postPipeline) {
-                    await postPipeline.precompileAsync(activeProject.postProcessing, obj);
-                  } else {
-                    await renderer.compileAsync(obj, camera, scene);
-                  }
-                } catch {
-                  // ignore precompile errors on fallback/mobile adapters
-                }
-                if (!disposed && !isSoftwareGl && sun.castShadow) {
-                  sun.shadow.needsUpdate = true;
-                }
-              },
-            }
-          : {}),
       });
       islandHandlesRef = islandHandles;
       if (!islandHandles.group.name) islandHandles.group.name = 'IslandWorld';
@@ -3703,8 +3743,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       baseHemiIntensity = hemi.intensity;
       baseHemiSkyColor.copy(hemi.color);
       baseHemiGroundColor.copy(hemi.groundColor);
-      if (!isSoftwareGl && env !== 'dungeon') {
-        wildlifeSystem = new WildlifeFlockingSystem(activeLevel, isIOS ? 0.6 : 1.0);
+      if (!isSoftwareGl && !isIOS && env !== 'dungeon') {
+        wildlifeSystem = new WildlifeFlockingSystem(activeLevel, 1.0);
         if (!wildlifeSystem.group.name) wildlifeSystem.group.name = 'WildlifeAnimals';
         scene.add(wildlifeSystem.group);
       }
@@ -3791,12 +3831,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         fallGroundLeavesObj.visible = fallFoliageBlend > 0.15;
       }
       rippleCompute = new GpuWaterRippleComputeSystem();
-      gpuWeather = new GpuComputeWeatherSystem(isIOS ? 650 : 1400);
+      gpuWeather = new GpuComputeWeatherSystem(isIOS ? 200 : 1400);
       scene.add(gpuWeather.group);
-      if (activeWeatherKind === 'snow') {
+      if (!isIOS && activeWeatherKind === 'snow') {
         snowDriftSystem = new SnowDriftGustSystem();
         scene.add(snowDriftSystem.group);
-      } else if (activeWeatherKind === 'leaves') {
+      } else if (!isIOS && activeWeatherKind === 'leaves') {
         fallLeafDriftSystem = new FallLeafDriftSystem();
         scene.add(fallLeafDriftSystem.group);
       }
@@ -3974,6 +4014,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
       }
       let smoothCamYaw = heroYaw;
+      if (
+        activeLevel.startRotation !== undefined &&
+        camMode !== 'front' &&
+        camMode !== 'heroFront' &&
+        camMode !== 'sideScroll' &&
+        camMode !== 'firstPerson' &&
+        !(activeLevel.gameplayMode === 'rpg' && camMode === 'isometric')
+      ) {
+        inputRef.current.cameraYaw = Math.atan2(-Math.sin(heroYaw), -Math.cos(heroYaw));
+      }
       let jumpsUsed = 0;
       let coyoteTimer = 0.14;
       let airborneTimer = 0;
@@ -4535,7 +4585,93 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           dialogueVoice: ent.voiceConfig,
         });
 
-        runtimeEntities.push({
+          const rfMatch = ent.notes?.match(
+            /roadFollow\s+roadIdx:(\d+)\s+startT:([\d.]+)\s+speed:([\d.]+)/i
+          );
+          const roadFollow = rfMatch
+            ? {
+                roadIdx: Number(rfMatch[1]),
+                t: THREE.MathUtils.clamp(Number(rfMatch[2]), 0.02, 0.98),
+                dir: 1 as const,
+                speed: Math.max(0.5, Number(rfMatch[3])),
+                isRider: Boolean(
+                  ent.notes?.toLowerCase().includes('roadrider') ||
+                    mesh.userData?.freePastureHorse
+                ),
+                phase: Math.random() * Math.PI * 2,
+                lastGreetAt: -99,
+              }
+            : null;
+          let spawnX = wx;
+          let spawnZ = wz;
+          if (roadFollow && activeLevel.terrain?.roads?.length) {
+            const rPts = activeLevel.terrain.roads[roadFollow.roadIdx]?.points;
+            if (rPts && rPts.length >= 2) {
+              let totalLen = 0;
+              for (let pi = 1; pi < rPts.length; pi++) {
+                totalLen += Math.hypot(
+                  rPts[pi][0] - rPts[pi - 1][0],
+                  rPts[pi][1] - rPts[pi - 1][1]
+                );
+              }
+              const targetDist = roadFollow.t * totalLen;
+              let acc = 0;
+              for (let pi = 1; pi < rPts.length; pi++) {
+                const ax = rPts[pi - 1][0];
+                const az = rPts[pi - 1][1];
+                const bx = rPts[pi][0];
+                const bz = rPts[pi][1];
+                const segLen = Math.hypot(bx - ax, bz - az);
+                if (acc + segLen >= targetDist || pi === rPts.length - 1) {
+                  const u =
+                    segLen > 1e-4 ? THREE.MathUtils.clamp((targetDist - acc) / segLen, 0, 1) : 0;
+                  spawnX = ax + (bx - ax) * u;
+                  spawnZ = az + (bz - az) * u;
+                  const sy = sampleLevelHeight(activeLevel, spawnX, spawnZ);
+                  mesh.position.set(spawnX, sy + (ent.elevationY ?? 0), spawnZ);
+                  mesh.rotation.y = Math.atan2(bx - ax, bz - az);
+                  break;
+                }
+                acc += segLen;
+              }
+            }
+          }
+          let chimneyFxRuntime: FxEmitterRuntime | null = null;
+          if (
+            !isIOS &&
+            (activeLevel.season === 'fall' || activeLevel.season === 'winter') &&
+            mesh.userData?.chimneyTopLocalPos instanceof THREE.Vector3
+          ) {
+            chimneyFxRuntime = new FxEmitterRuntime(
+              {
+                ...createDefaultFxEmitterConfig('smoke'),
+                elevationY: 0,
+                maxParticles: 24,
+                spawnRate: 4.5,
+                lifetime: 4.2,
+                startSize: 0.35,
+                endSize: 1.85,
+                startColor: '#E2E8F0',
+                endColor: '#94A3B8',
+                speed: 0.85,
+                spreadAngle: 22,
+                gravity: 0.32,
+                turbulence: 0.55,
+              },
+              `${ent.id}:chimney`,
+              false
+            );
+            const chimneyWorld = (mesh.userData.chimneyTopLocalPos as THREE.Vector3)
+              .clone()
+              .multiply(mesh.scale)
+              .applyEuler(mesh.rotation)
+              .add(mesh.position);
+            chimneyFxRuntime.group.position.copy(chimneyWorld);
+            scene.add(chimneyFxRuntime.group);
+            activeFxRuntimes.push(chimneyFxRuntime);
+          }
+
+          runtimeEntities.push({
           id: ent.id,
           kind: ent.kind,
           name: ent.name,
@@ -4552,10 +4688,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           resolvedMonster,
           customFlashMats,
           hpBar,
-          x: wx,
-          z: wz,
-          startX: wx,
-          startZ: wz,
+          x: spawnX,
+          z: spawnZ,
+          startX: spawnX,
+          startZ: spawnZ,
           vx: 0,
           vz: 0,
           vy: 0,
@@ -4664,8 +4800,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           flightY: canFly && baddieAI ? baddieAI.flightAltitude : 0,
           targetFlightY: canFly && baddieAI ? baddieAI.flightAltitude : 0,
           patrolAngle: Math.random() * Math.PI * 2,
-          lockedTargetX: wx,
-          lockedTargetZ: wz,
+          lockedTargetX: spawnX,
+          lockedTargetZ: spawnZ,
           varietyCooldownMult: 1,
           behaviorChaseOrdered: false,
           behaviorFleeOrdered: false,
@@ -4695,7 +4831,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               ent.name.toLowerCase().includes('pugglewuggle')
           ),
           dogSettledInVillage: false,
+          roadFollow,
+          chimneyFxRuntime,
         });
+      }
+
+      const walkInBuntingRoots = runtimeEntities
+        .map((r) => r.mesh)
+        .filter((m) => Boolean(m.userData?.walkInBuilding));
+      if (walkInBuntingRoots.length >= 2) {
+        scene.add(buildVillageStreetBuntingGroup(walkInBuntingRoots));
       }
 
       activeRuntimeEntities = runtimeEntities;
@@ -5655,50 +5800,50 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       // Warm Rapier 3D physics & Recast NavMesh WASM during boot (before Frame 1) so
       // players never hit a 700ms+ WASM compile / NavMesh bake pause right after spawning.
       const startDeferredBackgroundSystems = async (): Promise<void> => {
-        if (disposed || isSoftwareGl) return;
+        // Skip Jolt WASM physics & Recast NavMesh WASM on iOS to preserve mobile Safari memory headroom
+        if (disposed || isSoftwareGl || isIOS) return;
 
         rapierPhysics = new HybridRapierPhysicsWorld();
         const physRef = rapierPhysics;
         const physPromise = physRef.initForLevel(activeLevel).then((ok) => {
           if (!ok || disposed) return;
           let registeredCount = 0;
+          const dynamicPotWordRe = /\b(pots?|urns?)\b/;
+          const dynamicWoodWordRe = /\b(barrels?|crates?|kegs?|buckets?|logs?|box(?:es)?)\b/;
+          const dynamicRoundWordRe = /\bboulders?\b/;
           for (const rt of runtimeEntities) {
             if (registeredCount >= 48) break;
-            if (rt.kind !== 'prop' || !rt.alive || rt.buildingBlock || rt.doorConfig) continue;
+            if (
+              rt.kind !== 'prop' ||
+              !rt.alive ||
+              rt.buildingBlock ||
+              rt.doorConfig ||
+              rt.roadFollow ||
+              rt.mesh.userData?.walkInBuilding ||
+              rt.mesh.userData?.wanderingDog ||
+              rt.mesh.userData?.wanderingChicken ||
+              rt.mesh.userData?.freePastureHorse ||
+              rt.mesh.userData?.tetheredHorses ||
+              rt.mesh.userData?.grazingCow ||
+              rt.mesh.userData?.rootingPig ||
+              rt.mesh.userData?.sleepingBear ||
+              rt.mesh.userData?.beehiveTree ||
+              rt.mesh.userData?.forestGladeCouncil
+            ) {
+              continue;
+            }
             const nm = rt.name.toLowerCase();
             const pr = String(rt.propPreset ?? '').toLowerCase();
-            const isPushable =
-              pr === 'barrel' ||
-              pr === 'crate' ||
-              pr === 'boulder' ||
-              nm.includes('barrel') ||
-              nm.includes('crate') ||
-              nm.includes('keg') ||
-              nm.includes('pot') ||
-              nm.includes('urn') ||
-              nm.includes('boulder') ||
-              nm.includes('bucket') ||
-              nm.includes('log') ||
-              nm.includes('box');
-            if (!isPushable) continue;
-            const isRound = nm.includes('boulder') || pr === 'boulder';
-            const isCyl =
-              nm.includes('barrel') ||
-              pr === 'barrel' ||
-              nm.includes('keg') ||
-              nm.includes('urn') ||
-              nm.includes('pot') ||
-              nm.includes('bucket') ||
-              nm.includes('log');
+            const isRound = pr === 'boulder' || dynamicRoundWordRe.test(nm);
+            const isPotOrUrn = dynamicPotWordRe.test(nm);
             const isWooden =
-              nm.includes('barrel') ||
+              pr === 'barrel' || pr === 'crate' || dynamicWoodWordRe.test(nm);
+            const isPushable = isRound || isPotOrUrn || isWooden;
+            if (!isPushable) continue;
+            const isCyl =
               pr === 'barrel' ||
-              nm.includes('crate') ||
-              pr === 'crate' ||
-              nm.includes('keg') ||
-              nm.includes('bucket') ||
-              nm.includes('log') ||
-              nm.includes('box');
+              isPotOrUrn ||
+              /\b(barrels?|kegs?|buckets?|logs?)\b/.test(nm);
             const sc = Math.max(0.45, Math.min(2.2, rt.entityScale || 1));
             physRef.registerDynamicProp(rt.id, rt.mesh, {
               radius: 0.48 * sc,
@@ -7987,7 +8132,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 bFloorY +
                 Math.max(spec.wallHeight, (spec.wallHeight / scY) * 0.95 * scY) +
                 (spec.hasSecondStory ? 3.2 * scY : 0.6);
-              if (ey >= bFloorY - 0.8 && ey <= bCeilY + 1.2) {
+              const minInteriorY =
+                bFloorY + (spec.hasDungeon ? (spec.dungeonFloorOffset ?? -5.8) * scY : 0) - 1.2;
+              if (ey >= minInteriorY && ey <= bCeilY + 1.2) {
                 return `building:${br.id}`;
               }
             }
@@ -13736,7 +13883,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           let nearestRideableHorseDist = 3.15;
           if (!mountedHorseRt && !isDriving && !isSitting && !isSleeping && !isClimbing && !isGliding && !worldInteract?.carriedRock) {
             for (const rt of runtimeEntities) {
-              if (!rt.alive || !rt.mesh.userData?.freePastureHorse) continue;
+              if (!rt.alive || rt.roadFollow || !rt.mesh.userData?.freePastureHorse) continue;
               const hd = Math.hypot(rt.x - heroX, rt.z - heroZ);
               const hy = sampleHorseGroundY(rt.x, rt.z, heroY);
               if (hd <= nearestRideableHorseDist && Math.abs(hy - heroY) < 2.2) {
@@ -14321,7 +14468,15 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
               // 2. Farm animals (3 hits -> bacon plate / cheeseburger / eggs) & breakable placed props
               for (const rt of runtimeEntities) {
-                if (!rt.alive || rt.kind !== 'prop' || rt.buildingBlock || rt.doorConfig) continue;
+                if (
+                  !rt.alive ||
+                  rt.kind !== 'prop' ||
+                  rt.buildingBlock ||
+                  rt.doorConfig ||
+                  rt.mesh.userData?.walkInBuilding
+                ) {
+                  continue;
+                }
                 if (attackHitFlora.has(rt.id)) continue;
 
                 const farmAnimal = detectFarmAnimalKind(rt);
@@ -14341,14 +14496,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
                 const nm = rt.name.toLowerCase();
                 const pr = String(rt.propPreset ?? '').toLowerCase();
-                const isCeramic = nm.includes('pot') || nm.includes('vase') || nm.includes('urn') || nm.includes('jar');
+                const isCeramic = /\b(pots?|vases?|urns?|jars?)\b/.test(nm);
                 const isWoodProp =
                   pr === 'crate' ||
                   pr === 'barrel' ||
-                  nm.includes('crate') ||
-                  nm.includes('barrel') ||
-                  nm.includes('box') ||
-                  nm.includes('keg');
+                  /\b(crates?|barrels?|box(?:es)?|kegs?)\b/.test(nm);
                 if (!isCeramic && !isWoodProp) continue;
 
                 const pdx = rt.x - heroX;
@@ -17297,7 +17449,112 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               }
               }
             }
-            if (rt.mesh.userData?.freePastureHorse) {
+            let npcRoadFollowMoving = false;
+            if (rt.roadFollow && activeLevel.terrain?.roads?.length) {
+              const rf = rt.roadFollow;
+              const roadSpline = activeLevel.terrain.roads[rf.roadIdx];
+              const rPts = roadSpline?.points;
+              if (rPts && rPts.length >= 2) {
+                let totalLen = 0;
+                for (let pi = 1; pi < rPts.length; pi++) {
+                  totalLen += Math.hypot(
+                    rPts[pi][0] - rPts[pi - 1][0],
+                    rPts[pi][1] - rPts[pi - 1][1]
+                  );
+                }
+                const pauseNpcSpeech =
+                  rt.kind === 'npc' &&
+                  activeSpeechesRef.current.some((s) => s.key === rt.id && !s.isProximity);
+                if (!pauseNpcSpeech && totalLen > 0.5) {
+                  rf.t += rf.dir * ((rf.speed * dt) / totalLen);
+                  if (rf.t >= 0.99) {
+                    rf.t = 0.99;
+                    rf.dir = -1;
+                  } else if (rf.t <= 0.01) {
+                    rf.t = 0.01;
+                    rf.dir = 1;
+                  }
+                  npcRoadFollowMoving = true;
+                }
+                const targetDist = rf.t * totalLen;
+                let acc = 0;
+                let rx = rPts[0][0];
+                let rz = rPts[0][1];
+                let dirX = rPts[1][0] - rPts[0][0];
+                let dirZ = rPts[1][1] - rPts[0][1];
+                for (let pi = 1; pi < rPts.length; pi++) {
+                  const ax = rPts[pi - 1][0];
+                  const az = rPts[pi - 1][1];
+                  const bx = rPts[pi][0];
+                  const bz = rPts[pi][1];
+                  const segLen = Math.hypot(bx - ax, bz - az);
+                  if (acc + segLen >= targetDist || pi === rPts.length - 1) {
+                    const u =
+                      segLen > 1e-4 ? THREE.MathUtils.clamp((targetDist - acc) / segLen, 0, 1) : 0;
+                    rx = ax + (bx - ax) * u;
+                    rz = az + (bz - az) * u;
+                    dirX = (bx - ax) * rf.dir;
+                    dirZ = (bz - az) * rf.dir;
+                    break;
+                  }
+                  acc += segLen;
+                }
+                rt.x = rx;
+                rt.z = rz;
+                const ry = sampleLevelHeight(activeLevel, rx, rz);
+                const targetYaw = Math.atan2(dirX, dirZ);
+                const yawDiff = Math.atan2(
+                  Math.sin(targetYaw - rt.mesh.rotation.y),
+                  Math.cos(targetYaw - rt.mesh.rotation.y)
+                );
+                rt.mesh.rotation.y += yawDiff * Math.min(1, dt * 6.5);
+
+                if (rt.mesh.userData?.freePastureHorse) {
+                  rt.mesh.userData.playModeControlled = true;
+                  const fph = rt.mesh.userData.freePastureHorse as {
+                    bodyGrp?: THREE.Group;
+                    saddleGrp?: THREE.Group;
+                    bridleGrp?: THREE.Group;
+                    neckPivot: THREE.Group;
+                    headPivot: THREE.Group;
+                    tailPivot: THREE.Group;
+                    legFL: THREE.Group;
+                    legFR: THREE.Group;
+                    legBL: THREE.Group;
+                    legBR: THREE.Group;
+                    phase: number;
+                  };
+                  if (fph.saddleGrp) fph.saddleGrp.visible = true;
+                  if (fph.bridleGrp) fph.bridleGrp.visible = true;
+                  rt.walkPhase += dt * (rf.speed * 2.1);
+                  const stride = Math.sin(rt.walkPhase) * 0.48;
+                  const hBob = Math.abs(Math.sin(rt.walkPhase)) * 0.055;
+                  rt.mesh.position.set(rx, ry + hBob + (rt.elevationY ?? 0), rz);
+                  fph.legFL.rotation.x = THREE.MathUtils.damp(fph.legFL.rotation.x, stride, 12, dt);
+                  fph.legBR.rotation.x = THREE.MathUtils.damp(fph.legBR.rotation.x, stride, 12, dt);
+                  fph.legFR.rotation.x = THREE.MathUtils.damp(fph.legFR.rotation.x, -stride, 12, dt);
+                  fph.legBL.rotation.x = THREE.MathUtils.damp(fph.legBL.rotation.x, -stride, 12, dt);
+                  fph.neckPivot.rotation.x = 0.08 + Math.sin(rt.walkPhase) * 0.08;
+                  fph.headPivot.rotation.x = Math.sin(rt.walkPhase + 0.4) * 0.06;
+                  fph.tailPivot.rotation.z = Math.sin(gameElapsed * 3.8 + rf.phase) * 0.25;
+                } else {
+                  if (npcRoadFollowMoving) rt.walkPhase += dt * (rf.speed * 2.4);
+                  const wBob = npcRoadFollowMoving ? Math.abs(Math.sin(rt.walkPhase)) * 0.03 : 0;
+                  rt.mesh.position.set(rx, ry + wBob + (rt.elevationY ?? 0), rz);
+                }
+
+                const heroRoadDist = Math.hypot(rx - heroX, rz - heroZ);
+                if (
+                  heroRoadDist < 6.0 &&
+                  Math.abs(heroY - ry) < 3.0 &&
+                  gameElapsed - rf.lastGreetAt > 16
+                ) {
+                  rf.lastGreetAt = gameElapsed;
+                  showToast(`${rt.name}: "${rt.dialogue || 'Good day to you!'}"`);
+                }
+              }
+            }
+            if (!rt.roadFollow && rt.mesh.userData?.freePastureHorse) {
               rt.mesh.userData.playModeControlled = true;
               const fph = rt.mesh.userData.freePastureHorse as {
                 bodyGrp?: THREE.Group;
@@ -17492,7 +17749,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
 
             // Animate Blacksmith hammering & flying sparks, Tavern patrons & bartender, Villager raking yard, and Tethered horses
-            updateRpgLivingVillageAnimations(rt.mesh, gameElapsed);
+            if (!rt.roadFollow) {
+              updateRpgLivingVillageAnimations(rt.mesh, gameElapsed);
+            }
 
             const dist = Math.hypot(rt.x - heroX, rt.z - heroZ);
             const rtBaseY = sampleLevelHeight(activeLevel, rt.x, rt.z) + (rt.elevationY ?? 0);
@@ -17526,8 +17785,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   ? Math.max(5.8 * scY, spec.wallHeight)
                   : (spec.wallHeight / scY) * 0.62 * scY;
 
+                const isDungeon = Boolean(spec.hasDungeon) && heroY <= rtBaseY + spec.floorOffset - 0.8;
                 let ceilingTopY: number;
-                if (isUpstairs) {
+                if (isDungeon) {
+                  // Dungeon subterranean ceiling
+                  ceilingTopY = rtBaseY + spec.floorOffset + 0.15;
+                } else if (isUpstairs) {
                   // Upper story ceiling headroom extends under pitched roof
                   ceilingTopY = rtBaseY + spec.floorOffset + actualWallH + 2.2 * scY;
                 } else if (isTwoStory && spec.secondStoryDeck) {
@@ -17591,6 +17854,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   );
                 }
               }
+            }
+
+            // Live chimney smoke plumes during autumn & winter
+            if (rt.chimneyFxRuntime) {
+              rt.chimneyFxRuntime.setPaused(false);
+              rt.chimneyFxRuntime.update(dt, camera);
             }
 
             // Live Particle & FX Emitter simulation (auto-paused whenever Play Mode pauses)
@@ -18637,6 +18906,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   rt.z
                 );
               } else if (
+                !rt.roadFollow &&
                 rt.kind === 'npc' &&
                 rt.strollSkillEnabled &&
                 !skitAnimating &&
@@ -18687,6 +18957,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   );
                 }
               } else if (
+                !rt.roadFollow &&
                 !skitAnimating &&
                 !isNpcActivelySpeaking &&
                 rt.quadrupedRig &&
@@ -18764,6 +19035,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   rt.z
                 );
               } else if (
+                !rt.roadFollow &&
                 rt.kind === 'npc' &&
                 !skitAnimating &&
                 !rt.quadrupedRig?.canFly &&
@@ -18867,6 +19139,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   buddyMoving ||
                   critterMoving ||
                   npcWanderMoving ||
+                  npcRoadFollowMoving ||
                   npcFleeMoving ||
                   npcDualMoving ||
                   Boolean(rt.skitMoving);
@@ -24374,6 +24647,84 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               );
             }
 
+            // Walk-In Building Camera Wall Guard: never let the third-person camera clip through exterior walls into shop interiors (or push outside walls when indoors)
+            if (camModeNow !== 'sideScroll' && !activeCutaway) {
+              const rayDxW = _targetCamPos.x - heroX;
+              const rayDzW = _targetCamPos.z - heroZ;
+              if (rayDxW * rayDxW + rayDzW * rayDzW > 0.04) {
+                let bestT = 1;
+                for (let bi = 0; bi < runtimeEntities.length; bi++) {
+                  const brt = runtimeEntities[bi];
+                  if (!brt.mesh.userData?.walkInBuilding || !brt.mesh.userData?.walkInSpec) continue;
+                  const bSpec = brt.mesh.userData.walkInSpec as WalkInBuildingSpec;
+                  const maxReach = Math.max(bSpec.halfW, bSpec.halfD) + 12;
+                  if (
+                    Math.abs(heroX - brt.x) > maxReach ||
+                    Math.abs(heroZ - brt.z) > maxReach
+                  ) {
+                    continue;
+                  }
+                  const yawB = brt.mesh.rotation.y;
+                  const cosB = Math.cos(yawB);
+                  const sinB = Math.sin(yawB);
+                  const hDx = heroX - brt.x;
+                  const hDz = heroZ - brt.z;
+                  const hlx = hDx * cosB - hDz * sinB;
+                  const hlz = hDx * sinB + hDz * cosB;
+                  const rlx = rayDxW * cosB - rayDzW * sinB;
+                  const rlz = rayDxW * sinB + rayDzW * cosB;
+                  const heroInThisBldg =
+                    Math.abs(hlx) <= bSpec.halfW - 0.15 && Math.abs(hlz) <= bSpec.halfD - 0.15;
+
+                  if (heroInThisBldg) {
+                    const insetW = Math.max(0.5, bSpec.halfW - 0.42);
+                    const insetD = Math.max(0.5, bSpec.halfD - 0.42);
+                    let tIn = 1;
+                    if (rlx > 0.001) tIn = Math.min(tIn, (insetW - hlx) / rlx);
+                    else if (rlx < -0.001) tIn = Math.min(tIn, (-insetW - hlx) / rlx);
+                    if (rlz > 0.001) tIn = Math.min(tIn, (insetD - hlz) / rlz);
+                    else if (rlz < -0.001) tIn = Math.min(tIn, (-insetD - hlz) / rlz);
+                    if (tIn > 0.18 && tIn < bestT) bestT = tIn;
+                  } else {
+                    const padW = bSpec.halfW + 0.35;
+                    const padD = bSpec.halfD + 0.35;
+                    let tMin = 0;
+                    let tMax = 1;
+                    let hit = true;
+                    if (Math.abs(rlx) < 1e-5) {
+                      if (hlx < -padW || hlx > padW) hit = false;
+                    } else {
+                      let t1 = (-padW - hlx) / rlx;
+                      let t2 = (padW - hlx) / rlx;
+                      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+                      tMin = Math.max(tMin, t1);
+                      tMax = Math.min(tMax, t2);
+                      if (tMin > tMax) hit = false;
+                    }
+                    if (hit) {
+                      if (Math.abs(rlz) < 1e-5) {
+                        if (hlz < -padD || hlz > padD) hit = false;
+                      } else {
+                        let t1 = (-padD - hlz) / rlz;
+                        let t2 = (padD - hlz) / rlz;
+                        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+                        tMin = Math.max(tMin, t1);
+                        tMax = Math.min(tMax, t2);
+                        if (tMin > tMax) hit = false;
+                      }
+                    }
+                    if (hit && tMin > 0.05 && tMin < bestT) {
+                      bestT = Math.max(0.22, tMin - 0.05);
+                    }
+                  }
+                }
+                if (bestT < 0.999) {
+                  _targetCamPos.x = heroX + rayDxW * bestT;
+                  _targetCamPos.z = heroZ + rayDzW * bestT;
+                }
+              }
+            }
+
             // Smoothly blend into an over-the-right-shoulder aiming camera while holding Use with the Grappling Hook
             grappleCamBlend = THREE.MathUtils.damp(
               grappleCamBlend,
@@ -24748,52 +25099,56 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
 
         const _profRenderStart = performance.now();
-        try {
-          if (postPipeline && _diag.postProcessing) {
-            if (currentAtmoRef) {
-              _volFogColorScratch.copy(currentAtmoRef.fogColor);
-              if (currentAtmoRef.nightFactor > 0.55) {
-                _volFogInscatterScratch.set('#A4C4E8');
-              } else {
-                _volFogInscatterScratch
-                  .copy(currentAtmoRef.horizonColor)
-                  .lerp(currentAtmoRef.sunColor, 0.55 + currentAtmoRef.warmGlow * 0.35);
+        if (!gpuContextLost) {
+          try {
+            if (postPipeline && _diag.postProcessing) {
+              if (currentAtmoRef) {
+                _volFogColorScratch.copy(currentAtmoRef.fogColor);
+                if (currentAtmoRef.nightFactor > 0.55) {
+                  _volFogInscatterScratch.set('#A4C4E8');
+                } else {
+                  _volFogInscatterScratch
+                    .copy(currentAtmoRef.horizonColor)
+                    .lerp(currentAtmoRef.sunColor, 0.55 + currentAtmoRef.warmGlow * 0.35);
+                }
+              } else if (scene.fog instanceof THREE.FogExp2) {
+                _volFogColorScratch.copy(scene.fog.color);
+                _volFogInscatterScratch.copy(scene.fog.color).lerp(sun.color, 0.55);
               }
-            } else if (scene.fog instanceof THREE.FogExp2) {
-              _volFogColorScratch.copy(scene.fog.color);
-              _volFogInscatterScratch.copy(scene.fog.color).lerp(sun.color, 0.55);
-            }
-            _volFogCfgScratch.enabled = _diag.volumetricFog && (activeLevel.volumetricFogEnabled ?? true);
-            _volFogCfgScratch.density = activeLevel.volumetricFogDensity ?? 1.0;
-            _volFogCfgScratch.height = activeLevel.volumetricFogHeight ?? 2.2;
-            _volFogCfgScratch.softness = activeLevel.volumetricFogSoftness ?? 8.5;
-            _volFogCfgScratch.sharpness = activeLevel.volumetricFogSharpness ?? 0.3;
-            _volFogCfgScratch.noise = activeLevel.volumetricFogNoise ?? 0.95;
-            _volFogCfgScratch.patchiness = activeLevel.volumetricFogPatchiness ?? 0.45;
-            _volFogCfgScratch.speed = activeLevel.volumetricFogSpeed ?? 0.75;
-            _volFogCfgScratch.wind = activeLevel.wind ?? 0.45;
+              _volFogCfgScratch.enabled = _diag.volumetricFog && (activeLevel.volumetricFogEnabled ?? true);
+              _volFogCfgScratch.density = activeLevel.volumetricFogDensity ?? 1.0;
+              _volFogCfgScratch.height = activeLevel.volumetricFogHeight ?? 2.2;
+              _volFogCfgScratch.softness = activeLevel.volumetricFogSoftness ?? 8.5;
+              _volFogCfgScratch.sharpness = activeLevel.volumetricFogSharpness ?? 0.3;
+              _volFogCfgScratch.noise = activeLevel.volumetricFogNoise ?? 0.95;
+              _volFogCfgScratch.patchiness = activeLevel.volumetricFogPatchiness ?? 0.45;
+              _volFogCfgScratch.speed = activeLevel.volumetricFogSpeed ?? 0.75;
+              _volFogCfgScratch.wind = activeLevel.wind ?? 0.45;
 
-            const cameraInCaveNow =
-              env === 'openWorld' &&
-              isInsideAnyCave(activeLevel.terrain, camera.position.x, camera.position.z, camera.position.y);
-            postPipeline.render({
-              config: activeProject.postProcessing,
-              volumetricFog: _volFogCfgScratch,
-              sunLight: sun,
-              waterLevel: env === 'openWorld' && !cameraInCaveNow ? IslandTerrain.waterLevel : -9999,
-              sunPosition: _sunOffset,
-              sunColor: sun.color,
-              sunIntensity: sun.intensity,
-              isDungeon: env === 'dungeon',
-              dt,
-              elapsedTime: gameElapsed,
-            });
-          } else {
-            renderer.render(scene, camera);
+              const cameraInCaveNow =
+                env === 'openWorld' &&
+                isInsideAnyCave(activeLevel.terrain, camera.position.x, camera.position.z, camera.position.y);
+              postPipeline.render({
+                config: activeProject.postProcessing,
+                volumetricFog: _volFogCfgScratch,
+                sunLight: sun,
+                waterLevel: env === 'openWorld' && !cameraInCaveNow ? IslandTerrain.waterLevel : -9999,
+                sunPosition: _sunOffset,
+                sunColor: sun.color,
+                sunIntensity: sun.intensity,
+                isDungeon: env === 'dungeon',
+                dt,
+                elapsedTime: gameElapsed,
+              });
+            } else {
+              renderer.render(scene, camera);
+            }
+          } catch (renderErr) {
+            console.error('PlayMode post-pipeline error; falling back to direct render:', renderErr);
+            if (!gpuContextLost) {
+              renderer.render(scene, camera);
+            }
           }
-        } catch (renderErr) {
-          console.error('PlayMode post-pipeline error; falling back to direct render:', renderErr);
-          renderer.render(scene, camera);
         }
         if (pendingScreenshotRef.current) {
           pendingScreenshotRef.current = false;
@@ -24893,7 +25248,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       }
       }
 
-      if (!isIOS && islandHandles.pendingFoliagePromise) {
+      // Finish time-sliced foliage & vista construction before shader compile + live rendering so iOS never hits concurrent OOM spikes
+      if (islandHandles.pendingFoliagePromise) {
         await islandHandles.pendingFoliagePromise;
       }
       if (disposed) return;
@@ -24925,14 +25281,34 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       if (disposed) return;
 
       // Snap camera to hero spawn and trigger initial shadow pass before precompiling GPU pipelines
-      const initCamYaw = inputRef.current.cameraYaw;
-      const initCamDist = inputRef.current.cameraDistance;
-      camera.position.set(
-        heroX + Math.sin(initCamYaw) * initCamDist,
-        heroY + 3.8,
-        heroZ + Math.cos(initCamYaw) * initCamDist
-      );
-      camera.lookAt(heroX, heroY + 1.15, heroZ);
+      if (camMode === 'front') {
+        const initFrontDist = THREE.MathUtils.clamp(
+          activeLevel.gameplayMode === 'rpg'
+            ? 5.25
+            : Math.min(6.4, Math.max(4.4, inputRef.current.cameraDistance * 0.56)),
+          4.2,
+          6.8
+        );
+        camera.position.set(
+          heroX - Math.sin(heroYaw) * initFrontDist,
+          heroY + 2.25,
+          heroZ - Math.cos(heroYaw) * initFrontDist
+        );
+        camera.lookAt(
+          heroX + Math.sin(heroYaw) * 4.4,
+          heroY + 1.38,
+          heroZ + Math.cos(heroYaw) * 4.4
+        );
+      } else {
+        const initCamYaw = inputRef.current.cameraYaw;
+        const initCamDist = inputRef.current.cameraDistance;
+        camera.position.set(
+          heroX + Math.sin(initCamYaw) * initCamDist,
+          heroY + 3.8,
+          heroZ + Math.cos(initCamYaw) * initCamDist
+        );
+        camera.lookAt(heroX, heroY + 1.15, heroZ);
+      }
       camera.updateMatrixWorld();
       if (!isSoftwareGl && sun.castShadow) {
         sun.shadow.needsUpdate = true;
@@ -24981,7 +25357,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       tick();
     };
 
-    void bootAndRun();
+    void bootAndRun().catch((bootErr) => {
+      console.error('PlayMode boot failed:', bootErr);
+    });
 
     return () => {
       disposed = true;
@@ -25018,6 +25396,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
       dom.removeEventListener('wheel', onWheel);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      dom.removeEventListener('webglcontextrestored', onContextRestored);
       timer.dispose();
       islandHandlesRef?.chunkedTerrain?.dispose();
       islandHandlesRef?.volumetricAtmosphere?.dispose();
@@ -25276,6 +25656,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       el.removeEventListener('pointercancel', cleanup);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
     };
 
     el.addEventListener('pointermove', onMove);
@@ -25283,6 +25664,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     el.addEventListener('pointercancel', cleanup);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
   };
 
   const handleActionPointerDown = (
@@ -25369,6 +25751,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     !gamepadSettingsOpen &&
     !activeChestLoot &&
     fastTravelState === null;
+
+  const activeHudLevel = activePlayLevel ?? currentLevel;
+  const isMinimalDemoHud = Boolean(
+    activeHudLevel?.minimalPlayControlsOnly && activeHudLevel?.name !== 'Maplebrook Hollow'
+  );
+  const isCompactMobileViewport = viewSize.w < 540 || viewSize.h < 440;
+  const mobileBottomLift = isCompactMobileViewport ? 14 : 0;
 
   const resolvedChrome = resolveHudChrome(currentProject.hud);
   const topBarIdle = buildChromeElementStyles(resolvedChrome.topBar, {
@@ -25459,8 +25848,21 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
       {/* Custom Game HUD & Controls Overlay */}
       {!showTitle && worldBuilderPhase !== 'active' && (
-        <div className="pointer-events-none fixed inset-0 z-20">
+        <div
+          className="pointer-events-none fixed inset-0 z-20"
+          style={{
+            paddingBottom: 'env(safe-area-inset-bottom)',
+            paddingLeft: 'env(safe-area-inset-left)',
+            paddingRight: 'env(safe-area-inset-right)',
+          }}
+        >
           {currentProject.hud.widgets.map((w) => {
+            if (isMinimalDemoHud) {
+              const isAllowedAction =
+                w.kind === 'actionButton' &&
+                (w.actionId === 'jump' || w.actionId === 'attack' || w.actionId === 'interact');
+              if (w.kind !== 'joystick' && !isAllowedAction) return null;
+            }
             if (isRpgMode && w.kind !== 'joystick' && w.kind !== 'actionButton') return null;
             if (w.kind === 'bossBar' && !hudState.bossName) return null;
             if (w.kind === 'dialogue' || w.kind === 'minimap') return null;
@@ -25473,11 +25875,18 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               return null;
             }
             const pos = computeWidgetPosition(w, viewSize.w, viewSize.h);
+            const isBottomAnchored =
+              w.anchor === 'bottomLeading' || w.anchor === 'bottom' || w.anchor === 'bottomTrailing';
             const overlapsTopChrome =
+              !isMinimalDemoHud &&
               pos.top < 60 &&
               pos.left + w.width > viewSize.w / 2 - 220 &&
               pos.left < viewSize.w / 2 + 220;
-            const safeTop = overlapsTopChrome ? 62 : pos.top;
+            const safeTop = isBottomAnchored
+              ? Math.max(8, pos.top - mobileBottomLift)
+              : overlapsTopChrome
+              ? 62
+              : pos.top;
             const autoHeight = w.kind === 'objectiveList';
             return (
               <div
@@ -25512,11 +25921,43 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               </div>
             );
           })}
+
+          {/* Minimal Demo Village: Dedicated Touch-Friendly Inventory Button in Bottom-Right Cluster */}
+          {isMinimalDemoHud && controlsActive && (() => {
+            const bagW = 52;
+            const bagH = 52;
+            const bagLeft = Math.max(8, viewSize.w - 16 - bagW - 86);
+            const bagTop = Math.max(8, viewSize.h - 16 - bagH - 84 - mobileBottomLift);
+            return (
+              <div
+                className="absolute pointer-events-auto"
+                style={{ left: bagLeft, top: bagTop, width: bagW, height: bagH }}
+              >
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setInventoryMode('bag');
+                    setInventoryOpen(true);
+                  }}
+                  aria-label="Open Inventory"
+                  title="Inventory & Equipment"
+                  className="w-full h-full rounded-2xl bg-[#1E293B]/90 hover:bg-[#273449] active:scale-90 text-white border-2 border-white/85 shadow-[0_4px_12px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center gap-0.5 font-extrabold transition-transform touch-none"
+                >
+                  <Backpack size={18} strokeWidth={2.4} />
+                  <span className="text-[10px] leading-none tracking-tight">Bag</span>
+                </button>
+              </div>
+            );
+          })()}
         </div>
       )}
 
-      {/* Top-center Play Chrome (Non-RPG modes; RPG uses RpgGameHudOverlay) */}
-      {!showTitle && !isRpgMode && (
+      {/* Top-center Play Chrome (Non-RPG modes; hidden in controls-only Demo Village) */}
+      {!showTitle && !isRpgMode && !isMinimalDemoHud && (
         <PlayTopBarChrome
           levelName={activePlayLevel?.name ?? currentLevel.name}
           resolvedChrome={resolvedChrome}
@@ -25600,8 +26041,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         />
       )}
 
-      {/* Top-right 24-Hour Clock & Seasons + Framerate Viewer */}
-      {!showTitle && !store.playModalOpen && (
+      {/* Top-right 24-Hour Clock & Seasons + Framerate Viewer (hidden in controls-only Demo Village) */}
+      {!showTitle && !store.playModalOpen && !isMinimalDemoHud && (
         <PlayClockAndPerfHud
           envType={envType}
           levelWeather={activePlayLevel?.weather}
@@ -25650,7 +26091,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       )}
 
       {/* Roguelike Run HUD Strip (Floor, Boss Countdown, Foes / Portal, Active Relics) */}
-      {controlsActive && isRoguelike && (() => {
+      {controlsActive && isRoguelike && !isMinimalDemoHud && (() => {
         const bossInterval = Math.max(1, Math.round(roguelikeConfig.bossInterval || 3));
         const isBossFloor = roguelikeRun.floorNumber % bossInterval === 0;
         const bossIn = bossInterval - (roguelikeRun.floorNumber % bossInterval);
@@ -25809,25 +26250,28 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         />
       )}
 
-      {/* World Interaction Prompts */}
-      <PlayInteractionPrompts
-        controlsActive={controlsActive}
-        unlockedPowersCount={unlockedPowers.length}
-        nearCraftingBench={nearCraftingBench}
-        isChestOpeningAnim={isChestOpeningAnim}
-        chestInteractPrompt={chestInteractPrompt}
-        doorInteractPrompt={doorInteractPrompt}
-        harvestPrompt={harvestPrompt}
-        sitPrompt={sitPrompt}
-        climbPrompt={climbPrompt}
-        glidePrompt={glidePrompt}
-        worldActionPrompt={worldActionPrompt}
-        isRpgMode={isRpgMode}
-        promptChrome={resolvedChrome.prompts}
-        showKeycaps={resolvedChrome.showKeycapBadges}
-      />
+      {/* World Interaction Prompts (hidden in controls-only Demo Village so no keyboard shortcut banners appear) */}
+      {!isMinimalDemoHud && (
+        <PlayInteractionPrompts
+          controlsActive={controlsActive}
+          unlockedPowersCount={unlockedPowers.length}
+          nearCraftingBench={nearCraftingBench}
+          isChestOpeningAnim={isChestOpeningAnim}
+          chestInteractPrompt={chestInteractPrompt}
+          doorInteractPrompt={doorInteractPrompt}
+          harvestPrompt={harvestPrompt}
+          sitPrompt={sitPrompt}
+          climbPrompt={climbPrompt}
+          glidePrompt={glidePrompt}
+          worldActionPrompt={worldActionPrompt}
+          isRpgMode={isRpgMode}
+          promptChrome={resolvedChrome.prompts}
+          showKeycaps={resolvedChrome.showKeycapBadges}
+        />
+      )}
 
-      {/* Bottom Action Bar, Prompts & Grapple Crosshair */}
+      {/* Bottom Action Bar, Prompts & Grapple Crosshair (hidden in controls-only Demo Village) */}
+      {!isMinimalDemoHud && (
       <PlayBottomActionBar
         controlsActive={controlsActive}
         isRpgMode={isRpgMode}
@@ -25880,9 +26324,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           setInventoryOpen(true);
         }}
       />
+      )}
 
       {/* Active Hero Combat Status Indicator */}
-      {controlsActive && heroStatusBanner && (
+      {controlsActive && !isMinimalDemoHud && heroStatusBanner && (
         <div
           className={`fixed top-16 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-xl border text-xs font-extrabold shadow-lg z-30 flex items-center gap-2 whitespace-nowrap ${
             heroStatusBanner.kind === 'burn'
@@ -25902,7 +26347,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       )}
 
       {/* Active Terrain / Temperature / Environment Trait Indicator */}
-      {controlsActive && heroTraitBanner && !heroStatusBanner && (
+      {controlsActive && !isMinimalDemoHud && heroTraitBanner && !heroStatusBanner && (
         <div
           className={`fixed top-16 left-1/2 -translate-x-1/2 px-3 py-1 rounded-xl border text-[11px] font-bold shadow-md z-25 whitespace-nowrap ${
             heroTraitBanner.tone === 'strength'
@@ -25993,6 +26438,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           onMixItems={handleMixItems}
           onCraftRecipe={handleCraftRecipe}
           onRepairItem={handleRepairItem}
+          onBackToEditor={
+            isMinimalDemoHud
+              ? () => {
+                  AudioEngine.stopMusic();
+                  setInventoryOpen(false);
+                  store.setPlayFromPoint(null);
+                  store.setIsPlaying(false);
+                }
+              : undefined
+          }
           onClose={() => setInventoryOpen(false)}
         />
       )}
@@ -26140,8 +26595,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }}
           />
         ) : (
-          <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-4">
-            <div className="w-full max-w-md rounded-3xl bg-white dark:bg-[#171A23] text-slate-900 dark:text-[#F3F5FA] border border-slate-200/80 dark:border-white/[0.1] p-7 text-center shadow-2xl space-y-5">
+          <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-3 sm:p-4">
+            <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-3xl bg-white dark:bg-[#171A23] text-slate-900 dark:text-[#F3F5FA] border border-slate-200/80 dark:border-white/[0.1] p-5 sm:p-7 text-center shadow-2xl space-y-4 sm:space-y-5">
               <div className="flex justify-center">
                 <IconBadge
                   symbol={currentProject.symbol}
@@ -26305,7 +26760,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       />
 
       {/* Cohesive Full-Screen Isometric RPG HUD System */}
-      {isRpgMode && !showTitle && !dead && !finished && (
+      {isRpgMode && !isMinimalDemoHud && !showTitle && !dead && !finished && (
         <RpgGameHudOverlay
           heroName={currentProject.heroName}
           levelName={activePlayLevel?.name ?? currentLevel.name}
@@ -26396,7 +26851,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       )}
 
       {/* Subtle Cottage Interior Banner (when walking inside a roofed player-built cottage) */}
-      {builderHud.insideCottageName && !showTitle && !dead && !finished && !builderHud.active && (
+      {builderHud.insideCottageName && !isMinimalDemoHud && !showTitle && !dead && !finished && !builderHud.active && (
         <div
           className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1 rounded-lg border text-xs font-semibold tracking-wide"
           style={{
@@ -26410,7 +26865,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       )}
 
       {/* Nearby Player-Built Door, Picket Gate, or Woodland Villager Prompt */}
-      {villagePrompt && !builderHud.active && !showTitle && !dead && !finished && !paused && (
+      {villagePrompt && !isMinimalDemoHud && !builderHud.active && !showTitle && !dead && !finished && !paused && (
         <div
           className="pointer-events-none fixed bottom-24 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-lg border text-xs font-semibold shadow-lg"
           style={{
@@ -26424,7 +26879,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       )}
 
       {/* Dual Hero + NPC Physical Interaction Prompt */}
-      {dualInteractPrompt && !builderHud.active && !showTitle && !dead && !finished && !paused && (
+      {dualInteractPrompt && !isMinimalDemoHud && !builderHud.active && !showTitle && !dead && !finished && !paused && (
         <div
           className={`pointer-events-none fixed left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg border text-xs font-semibold shadow-lg ${
             villagePrompt ? 'bottom-36' : 'bottom-24'

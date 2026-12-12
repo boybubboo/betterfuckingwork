@@ -32,21 +32,25 @@ export interface AiProviderServerStatus {
 }
 
 export const AI_PREFERENCES_STORAGE_KEY = 'maker.aiPreferences.v1';
+const AI_PREFERENCES_LUNA_MIGRATION_KEY = 'maker.aiPreferences.migratedLuna.v1';
+
+export const DEFAULT_CHEAPER_INFERENCE_BASE_URL = 'https://api.cheaperinference.com/v1';
+export const DEFAULT_CHEAPER_INFERENCE_MODEL = 'gpt-5.6-luna';
 
 export const DEFAULT_SAVED_PROFILES: SavedAiProfile[] = [
+  {
+    id: 'preset-cheaperinference',
+    name: 'CheaperInference Cloud (Default)',
+    provider: 'openaiCompat',
+    baseUrl: DEFAULT_CHEAPER_INFERENCE_BASE_URL,
+    model: DEFAULT_CHEAPER_INFERENCE_MODEL,
+  },
   {
     id: 'preset-lmstudio',
     name: 'LM Studio (Local)',
     provider: 'local',
     baseUrl: 'http://127.0.0.1:1234/v1',
     model: 'qwen/qwen3.8-27b:2',
-  },
-  {
-    id: 'preset-cheaperinference',
-    name: 'CheaperInference Cloud',
-    provider: 'openaiCompat',
-    baseUrl: 'https://api.cheaperinference.com/v1',
-    model: 'gpt-4o-mini',
   },
 ];
 
@@ -55,8 +59,8 @@ export const DEFAULT_AI_PREFERENCES: AiPreferences = {
   geminiModel: 'gemini-4-hydrogen',
   localBaseUrl: 'http://127.0.0.1:1234/v1',
   localModel: 'qwen/qwen3.8-27b:2',
-  openaiBaseUrl: 'https://api.cheaperinference.com/v1',
-  openaiModel: 'gpt-4o-mini',
+  openaiBaseUrl: DEFAULT_CHEAPER_INFERENCE_BASE_URL,
+  openaiModel: DEFAULT_CHEAPER_INFERENCE_MODEL,
   openaiApiKey: '',
   temperature: 0.45,
   autoApplyOnGenerate: true,
@@ -89,9 +93,11 @@ export function sanitizeAiPreferences(raw: unknown): AiPreferences {
   }
   const parsed = raw as Partial<AiPreferences>;
   const provider: AiProviderKind =
-    parsed.provider === 'local' || parsed.provider === 'openaiCompat'
+    parsed.provider === 'gemini' ||
+    parsed.provider === 'local' ||
+    parsed.provider === 'openaiCompat'
       ? parsed.provider
-      : 'openaiCompat';
+      : DEFAULT_AI_PREFERENCES.provider;
   const temp =
     typeof parsed.temperature === 'number' && Number.isFinite(parsed.temperature)
       ? Math.max(0, Math.min(1.2, parsed.temperature))
@@ -141,7 +147,42 @@ export function loadAiPreferences(): AiPreferences {
     if (!raw) {
       return { ...DEFAULT_AI_PREFERENCES, savedProfiles: [...DEFAULT_SAVED_PROFILES] };
     }
-    return sanitizeAiPreferences(JSON.parse(raw));
+    const sanitized = sanitizeAiPreferences(JSON.parse(raw));
+    if (!localStorage.getItem(AI_PREFERENCES_LUNA_MIGRATION_KEY)) {
+      let changed = false;
+      if (
+        sanitized.openaiBaseUrl.replace(/\/+$/, '') === DEFAULT_CHEAPER_INFERENCE_BASE_URL &&
+        sanitized.openaiModel === 'gpt-4o-mini'
+      ) {
+        sanitized.openaiModel = DEFAULT_CHEAPER_INFERENCE_MODEL;
+        changed = true;
+      }
+      const nextProfiles = sanitized.savedProfiles.map((p) => {
+        if (
+          p.id === 'preset-cheaperinference' &&
+          p.baseUrl.replace(/\/+$/, '') === DEFAULT_CHEAPER_INFERENCE_BASE_URL &&
+          p.model === 'gpt-4o-mini'
+        ) {
+          changed = true;
+          return {
+            ...p,
+            name: 'CheaperInference Cloud (Default)',
+            model: DEFAULT_CHEAPER_INFERENCE_MODEL,
+          };
+        }
+        return p;
+      });
+      sanitized.savedProfiles = nextProfiles;
+      try {
+        localStorage.setItem(AI_PREFERENCES_LUNA_MIGRATION_KEY, '1');
+        if (changed) {
+          localStorage.setItem(AI_PREFERENCES_STORAGE_KEY, JSON.stringify(sanitized));
+        }
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+    return sanitized;
   } catch {
     return { ...DEFAULT_AI_PREFERENCES, savedProfiles: [...DEFAULT_SAVED_PROFILES] };
   }
@@ -166,17 +207,21 @@ export async function saveAiPreferencesToServer(
   const sanitized = sanitizeAiPreferences(prefs);
   saveAiPreferences(sanitized);
   try {
+    const { openaiApiKey: localOverrideKey, ...serverSafePrefs } = sanitized;
     const res = await fetch('/api/ai/preferences', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(sanitized),
+      body: JSON.stringify(serverSafePrefs),
     });
     if (res.ok) {
       const json = (await res.json().catch(() => null)) as {
         preferences?: unknown;
       } | null;
       if (json?.preferences) {
-        const confirmed = sanitizeAiPreferences(json.preferences);
+        const confirmed = sanitizeAiPreferences({
+          ...(json.preferences as Record<string, unknown>),
+          openaiApiKey: localOverrideKey,
+        });
         saveAiPreferences(confirmed);
         return confirmed;
       }
@@ -208,7 +253,11 @@ export async function hydrateAiPreferencesFromServer(): Promise<AiPreferences | 
       preferences?: unknown;
     };
     if (json.exists && json.preferences && !hasLocalMutationBeforeHydration) {
-      const merged = sanitizeAiPreferences(json.preferences);
+      const existingLocal = loadAiPreferences();
+      const merged = sanitizeAiPreferences({
+        ...(json.preferences as Record<string, unknown>),
+        openaiApiKey: existingLocal.openaiApiKey,
+      });
       saveAiPreferences(merged);
       listeners.forEach((cb) => cb());
       return merged;
@@ -277,6 +326,159 @@ export function useAiPreferences(): [
   }, []);
 
   return [prefs, update, reset, saveNow];
+}
+
+export const AI_CONFIG_FILE_NAME = 'maker-ai-config.json';
+const MAX_CONFIG_FILE_BYTES = 256 * 1024;
+
+export async function exportAiPreferencesConfigFile(
+  prefs: AiPreferences
+): Promise<'saved-picker' | 'downloaded'> {
+  const sanitized = sanitizeAiPreferences(prefs);
+  const payload = JSON.stringify(
+    {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      ...sanitized,
+    },
+    null,
+    2
+  );
+
+  // Use native save picker when available outside cross-origin iframes
+  const win = window as unknown as {
+    showSaveFilePicker?: (opts: {
+      suggestedName: string;
+      types: Array<{ description: string; accept: Record<string, string[]> }>;
+    }) => Promise<{
+      createWritable: () => Promise<{
+        write: (data: string) => Promise<void>;
+        close: () => Promise<void>;
+      }>;
+    }>;
+  };
+  const inIframe = (() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+
+  if (!inIframe && typeof win.showSaveFilePicker === 'function') {
+    try {
+      const handle = await win.showSaveFilePicker({
+        suggestedName: AI_CONFIG_FILE_NAME,
+        types: [
+          {
+            description: 'Maker AI Config (JSON)',
+            accept: { 'application/json': ['.json'] },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(`${payload}\n`);
+      await writable.close();
+      return 'saved-picker';
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      // Fall back to standard browser download
+    }
+  }
+
+  const blob = new Blob([`${payload}\n`], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = AI_CONFIG_FILE_NAME;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  return 'downloaded';
+}
+
+export async function parseAiPreferencesConfigFile(
+  file: File,
+  currentPrefs: AiPreferences
+): Promise<AiPreferences> {
+  if (file.size > MAX_CONFIG_FILE_BYTES) {
+    throw new Error('Config file is too large (max 256 KB).');
+  }
+  const text = (await file.text()).trim();
+  if (!text) {
+    throw new Error('Selected config file is empty.');
+  }
+
+  if (text.startsWith('{')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('Could not parse JSON config file.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Config file must contain a JSON object.');
+    }
+    const rec = parsed as Record<string, unknown>;
+    const candidate: Record<string, unknown> = {
+      ...currentPrefs,
+      ...rec,
+    };
+    // Also accept simple flat key aliases if hand-authored
+    if (typeof rec.apiKey === 'string' && !rec.openaiApiKey) {
+      candidate.openaiApiKey = rec.apiKey;
+    }
+    if (typeof rec.baseUrl === 'string' && !rec.openaiBaseUrl) {
+      candidate.openaiBaseUrl = rec.baseUrl;
+    }
+    if (typeof rec.model === 'string' && !rec.openaiModel) {
+      candidate.openaiModel = rec.model;
+    }
+    return sanitizeAiPreferences(candidate);
+  }
+
+  // Fallback: parse .env-style KEY=VALUE file
+  const envMap: Record<string, string> = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    let val = line.slice(eqIdx + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (key) envMap[key] = val;
+  }
+
+  const envApiKey =
+    envMap.CHEAPER_INFERENCE_API_KEY || envMap.OPENAI_COMPAT_API_KEY || '';
+  const envBaseUrl = envMap.OPENAI_COMPAT_BASE_URL || '';
+  const envModel = envMap.OPENAI_COMPAT_MODEL || '';
+
+  if (!envApiKey && !envBaseUrl && !envModel) {
+    throw new Error(
+      'File did not contain Maker AI config JSON or CHEAPER_INFERENCE_API_KEY entries.'
+    );
+  }
+
+  return sanitizeAiPreferences({
+    ...currentPrefs,
+    provider: 'openaiCompat',
+    ...(envApiKey ? { openaiApiKey: envApiKey } : {}),
+    ...(envBaseUrl ? { openaiBaseUrl: envBaseUrl } : {}),
+    ...(envModel ? { openaiModel: envModel } : {}),
+  });
 }
 
 export function validateLocalAiBaseUrl(rawUrl: string): string {

@@ -6,7 +6,9 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  Download,
   ExternalLink,
+  FolderOpen,
   Globe,
   ImagePlus,
   Layers,
@@ -22,8 +24,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AI_CONFIG_FILE_NAME,
+  exportAiPreferencesConfigFile,
   fetchAiProviderStatus,
   fetchCloudAiModels,
+  parseAiPreferencesConfigFile,
   probeLocalAiServer,
   runContextualAiGeneration,
   useAiPreferences,
@@ -415,6 +420,9 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
   const [cloudProbeError, setCloudProbeError] = useState<string | null>(null);
   const [profileNameDraft, setProfileNameDraft] = useState<string>('');
   const [prefsSavedNotice, setPrefsSavedNotice] = useState<string | null>(null);
+  const configFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [configFileError, setConfigFileError] = useState<string | null>(null);
+  const [configDragOver, setConfigDragOver] = useState(false);
 
   // Optional GLB Rig Inspector state
   const glbInputRef = useRef<HTMLInputElement | null>(null);
@@ -969,7 +977,10 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
     setProbingCloud(true);
     setCloudProbeError(null);
     try {
-      const { models, resolvedBaseUrl } = await fetchCloudAiModels(prefs.openaiBaseUrl);
+      const { models, resolvedBaseUrl } = await fetchCloudAiModels(
+        prefs.openaiBaseUrl,
+        prefs.openaiApiKey || undefined
+      );
       setCloudModels(models);
       const patch: Partial<typeof prefs> = {};
       if (resolvedBaseUrl && resolvedBaseUrl !== prefs.openaiBaseUrl.replace(/\/+$/, '')) {
@@ -1006,6 +1017,35 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
   const handleSavePrefsExplicit = async (label = 'Saved') => {
     await savePrefsNow();
     showPrefsSavedFeedback(label);
+  };
+
+  const handleExportConfigFile = async () => {
+    setConfigFileError(null);
+    try {
+      const mode = await exportAiPreferencesConfigFile(prefs);
+      showPrefsSavedFeedback(
+        mode === 'saved-picker' ? 'Saved config file' : `Downloaded ${AI_CONFIG_FILE_NAME}`
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setConfigFileError(
+        err instanceof Error ? err.message : 'Could not save config file.'
+      );
+    }
+  };
+
+  const handleImportConfigFile = async (file: File) => {
+    setConfigFileError(null);
+    try {
+      const imported = await parseAiPreferencesConfigFile(file, prefs);
+      updatePrefs(imported);
+      await savePrefsNow();
+      showPrefsSavedFeedback(`Loaded ${file.name}`);
+    } catch (err) {
+      setConfigFileError(
+        err instanceof Error ? err.message : 'Could not load config file.'
+      );
+    }
   };
 
   const handleSaveCurrentProfile = async (explicitName?: string) => {
@@ -2556,6 +2596,83 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
               </div>
             </div>
 
+            {/* Local Desktop Config File (survives GitHub re-imports & fresh previews) */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setConfigDragOver(true);
+              }}
+              onDragLeave={() => setConfigDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setConfigDragOver(false);
+                const dropped = e.dataTransfer.files?.[0];
+                if (dropped) {
+                  void handleImportConfigFile(dropped);
+                }
+              }}
+              className={`p-2.5 rounded-xl border space-y-2 transition-colors ${
+                configDragOver
+                  ? 'bg-[#7C5CFF]/15 border-[#7C5CFF]'
+                  : embedded
+                  ? 'bg-slate-50 dark:bg-[#12151E] border-slate-200/80 dark:border-white/[0.08]'
+                  : 'bg-[#171A23] border-white/[0.08]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                <span>Desktop Config File</span>
+                <span className="text-[10px] font-normal text-slate-500 dark:text-[#949BB0]">
+                  Stays off GitHub
+                </span>
+              </div>
+              <p
+                className={`text-[10px] leading-relaxed ${
+                  embedded ? 'text-slate-500 dark:text-[#949BB0]' : 'text-[#949BB0]'
+                }`}
+              >
+                Save your provider, model, and API key to <code>{AI_CONFIG_FILE_NAME}</code> on
+                your Desktop. Drop it here or click Load after re-importing from GitHub.
+              </p>
+              <input
+                ref={configFileInputRef}
+                type="file"
+                accept=".json,.env,application/json,text/plain"
+                className="hidden"
+                onChange={(e) => {
+                  const chosen = e.target.files?.[0];
+                  e.target.value = '';
+                  if (chosen) {
+                    void handleImportConfigFile(chosen);
+                  }
+                }}
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleExportConfigFile()}
+                  className="px-2.5 py-1 rounded-lg bg-[#7C5CFF] hover:opacity-95 text-white text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Download size={11} />
+                  <span>Save Config to Desktop</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => configFileInputRef.current?.click()}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap border ${
+                    embedded
+                      ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-700 dark:text-[#E2E8F0] hover:border-[#7C5CFF]/50'
+                      : 'bg-[#0F1117] border-white/15 text-[#E2E8F0] hover:border-[#7C5CFF]/50'
+                  }`}
+                >
+                  <FolderOpen size={11} />
+                  <span>Load Config File</span>
+                </button>
+              </div>
+              {configFileError && (
+                <p className="text-[10px] text-rose-500 dark:text-rose-400">{configFileError}</p>
+              )}
+            </div>
+
             {/* Saved Endpoint Profiles */}
             <div
               className={`p-2.5 rounded-xl border space-y-2 ${
@@ -2675,7 +2792,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                     {
                       id: 'openaiCompat',
                       title: 'OpenAI-Compatible Cloud',
-                      desc: 'Custom HTTPS endpoint (Groq, Together, OpenAI).',
+                      desc: 'CheaperInference (default), OpenAI, Groq, or custom HTTPS endpoint.',
                     },
                   ] as { id: AiProviderKind; title: string; desc: string }[]
                 ).map((opt) => {
@@ -2981,7 +3098,10 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        updatePrefs({ openaiBaseUrl: 'https://api.cheaperinference.com/v1' })
+                        updatePrefs({
+                          openaiBaseUrl: 'https://api.cheaperinference.com/v1',
+                          openaiModel: 'gpt-5.6-luna',
+                        })
                       }
                       className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors ${
                         prefs.openaiBaseUrl.includes('cheaperinference')
@@ -2991,7 +3111,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                           : 'bg-[#0F1117] border-white/10 text-[#949BB0]'
                       }`}
                     >
-                      CheaperInference
+                      CheaperInference (Default)
                     </button>
                     <button
                       type="button"
@@ -3011,35 +3131,54 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                   </div>
                   <strong
                     className={`text-[10px] ${
-                      serverStatus?.openaiCompatConfigured
+                      prefs.openaiApiKey.trim()
+                        ? 'text-[#7C5CFF] dark:text-[#C4B5FD]'
+                        : serverStatus?.openaiCompatConfigured
                         ? 'text-[#20B46A]'
                         : 'text-[#F59E0B]'
                     }`}
                   >
-                    {serverStatus
+                    {prefs.openaiApiKey.trim()
+                      ? 'Using custom override key'
+                      : serverStatus
                       ? serverStatus.openaiCompatConfigured
-                        ? 'Server key configured'
-                        : 'Server key missing'
+                        ? 'Default server key active'
+                        : 'Server key not set'
                       : 'Checking…'}
                   </strong>
                 </div>
 
                 <div className="space-y-2">
                   <div className="space-y-1">
-                    <label
-                      className={`text-[10px] font-bold ${
-                        embedded ? 'text-slate-500 dark:text-[#949BB0]' : 'text-[#949BB0]'
-                      }`}
-                    >
-                      API Key (CheaperInference / OpenAI Compat)
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        className={`text-[10px] font-bold ${
+                          embedded ? 'text-slate-500 dark:text-[#949BB0]' : 'text-[#949BB0]'
+                        }`}
+                      >
+                        API Key Override (optional)
+                      </label>
+                      {prefs.openaiApiKey.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => updatePrefs({ openaiApiKey: '' })}
+                          className="text-[10px] font-bold text-[#7C5CFF] hover:underline"
+                        >
+                          Use default server key
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="password"
                       value={prefs.openaiApiKey}
                       onChange={(e) =>
                         updatePrefs({ openaiApiKey: e.target.value })
                       }
-                      placeholder="Enter API Key (saved securely in your app)"
+                      placeholder={
+                        serverStatus?.openaiCompatConfigured
+                          ? 'Leave blank to use saved CHEAPER_INFERENCE_API_KEY'
+                          : 'Add CHEAPER_INFERENCE_API_KEY in Secrets, or enter key here'
+                      }
                       className={`w-full h-8 px-2.5 rounded-xl border text-[11px] font-mono ${
                         embedded
                           ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-900 dark:text-white'
@@ -3083,7 +3222,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                       onChange={(e) =>
                         updatePrefs({ openaiModel: e.target.value })
                       }
-                      placeholder="Enter cloud model ID"
+                      placeholder="gpt-5.6-luna"
                       className={`w-full h-8 px-2.5 rounded-xl border text-[11px] font-mono ${
                         embedded
                           ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-900 dark:text-white'

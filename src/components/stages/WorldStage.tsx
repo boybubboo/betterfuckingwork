@@ -2917,6 +2917,28 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.worldEditorScope, envType]);
 
+  // Auto-advance to 3D level populateLand whenever an entity/building/FX domain or FX library dock is opened
+  useEffect(() => {
+    if (store.showingFxLibrary) {
+      if (store.worldEditorScope !== 'level') store.setWorldEditorScope('level');
+      if (store.worldViewMode !== '3d') store.setWorldViewMode('3d');
+      setWorldBuildStep('populateLand');
+      setRightSheetOpen(true);
+    }
+  }, [store.showingFxLibrary, store.worldEditorScope, store.worldViewMode, store]);
+
+  useEffect(() => {
+    if (store.activeWorldDomain === 'buildings' || store.activeWorldDomain === 'particleFx') {
+      if (store.worldEditorScope !== 'level') store.setWorldEditorScope('level');
+      if (store.worldViewMode !== '3d') store.setWorldViewMode('3d');
+      setWorldBuildStep('populateLand');
+      setRightSheetOpen(true);
+      if (store.activeWorldDomain === 'particleFx') {
+        store.setShowingFxLibrary(true);
+      }
+    }
+  }, [store.activeWorldDomain, store.worldEditorScope, store.worldViewMode, store]);
+
   // Arm Paint Land brush automatically on initial entry into Step 1
   const didInitStep1BrushRef = useRef(false);
   useEffect(() => {
@@ -5007,7 +5029,7 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
           )}
 
-        {effectiveBuildStep === 'populateLand' && store.showingFxLibrary && (
+        {store.showingFxLibrary && (
           <div className="pointer-events-auto w-full max-w-[680px]">
             <FxLibraryPanel
               templates={allFxTemplates}

@@ -57,13 +57,14 @@ export const AI_CONTEXT_META: Record<AiStudioContextId, AiContextMeta> = {
   world: {
     id: 'world',
     title: 'World Terraform AI',
-    tagline: 'Sculpts mountains, spiral paths, crystal caves, lakes, weather & landmarks on this island.',
+    tagline: 'Sculpts Jolt physics terrain, hydraulic erosion landforms, enterable caves, river gorges, walk-in architecture, bridges & BotW canopy ecosystems.',
     accentHex: '#20B46A',
     saveAreaLabel: 'Apply to World',
     starterPrompts: [
-      'Bear mountain with a large blue crystal cave at the base and a winding path spiraling to a giant oak summit',
-      'Alpine snow peak with frozen lake, rocky ravine, aurora night sky and falling snow',
-      'Lush emerald valley with winding river, waterfall pond, misty hills and campfire glade',
+      'Nottingham River Gorge with medieval walk-in tavern, blacksmith forge, watermill, stone arch bridge, cobblestone trails, and hillside sheep pasture',
+      'Mystical Alpine Crags with winding mountain spiral path, enterable crystal grotto with glowing blue spring, peak rope bridge, and ancient hollow magic oak',
+      'Terraced Desert Canyon with carved river oasis, hanging rope bridges, sandstone ruins, and weeping willow groves',
+      'Bear mountain with a large blue crystal cave at the base, winding spiral path, launch spring pads, and a summit oak look-out',
     ],
   },
   character: {
@@ -1137,39 +1138,110 @@ CRITICAL QUALITY-CONTROL RULES FOR ISOMETRIC RPG WORLDS:
   "playerSpawn": [x (-50..50), z (-50..50)]
 }`;
       }
-      return `TARGET SCHEMA (World Maker Terraform, Caves, Spiral Paths & Landmarks):
-Coordinate space: x and z range within [-130, 130] meters on the island (0,0 is island center).
-IMPORTANT: Unless the user explicitly asks for snow/winter/ice, do NOT use biome "snow" or weather "snow", and set mountainConfig.snowStartHeight to 28 so non-snowy tall mountains stay lush green & rocky rather than white snow.
+      return `TARGET SCHEMA (World Maker Master Terraformer — Jolt Physics WASM Terrain, Hydraulic Erosion, Real Water Gorges, Walk-In Architecture, Bridges & BotW Canopy Ecosystems):
+COORDINATE SYSTEM:
+- Island horizontal coordinates: X and Z span [-130, 130] meters (0,0 is island center).
+- Heights: Floor ground sits around Y=0..2; hills Y=6..14; peaks Y=16..26; water surface Y=0.
+- JOLT PHYSICS WASM ARCHITECTURE:
+  * The engine uses Jolt Physics WASM with native HeightField collision, carved 3D cave tunnel meshes, kinematic push capsules, and slope handling.
+  * Do NOT generate flat, empty terrain! Sculpt bold, imaginative verticality with crags, mountain spiral trails, deep river gorges spanned by bridges, and enterable caverns.
+
+CRITICAL QUALITY CONSTITUTION:
+1. PROCEDURAL LANDFORM PRESETS WITH HYDRAULIC EROSION:
+   - "proceduralPreset": Choose one of 5 geological presets:
+     * "nottinghamHighlands": Lush rolling green highlands with rocky river canyons, hedgerow valleys, and winding trails.
+     * "alpineCrags": Dramatic jagged alpine peaks with talus slope erosion, scree, and mountain crystal grottos.
+     * "terracedCanyon": Layered sandstone mesa shelves, river oasis channels, and ancient ruins.
+     * "riverGorge": Dramatic deep river canyon carving cleanly through the plateau with cascading water bodies.
+     * "volcanicCaldera": Towering jagged crater rim surrounding a sunken volcanic caldera with obsidian spires.
+   - Configure "proceduralConfig":
+     * "cliffSlopeThreshold" (0.25..0.8, default 0.45): Steep slopes automatically render with triplanar rock cliff textures.
+     * "curvatureMoss" (0.5..1.2, default 0.75): Gathers lush green moss into rock crevices and valley concavities.
+     * "erosionStrength" (0.4..0.9, default 0.6): Simulates real hydraulic rainfall run-off and sediment deposition.
+
+2. REAL WATER BODIES, RIVERS & CHASM BRIDGES:
+   - Carve real rivers and lakes with "waterBodies" (e.g. an emerald river along z = -14 or winding through the valley).
+   - "waterBodies" supports an optional "points": [[x, z], ...] polyline array for curving rivers and streams!
+   - PERPENDICULAR RIVER BRIDGES: Bridges ("stoneArchBridge", "ropeBridge") MUST span across river gorges perpendicularly from dry bank to dry bank (never oriented sideways or ending in water).
+
+3. STRICT WATER AVOIDANCE, VILLAGE ROAD UNIFORMITY & RURAL CLEARINGS:
+   - STRICT DRY-GROUND RULE (NEVER IN RIVERS): Homes, taverns, blacksmiths, cottages, shrines, campfires, and props must NEVER be placed in the middle of a river, lake, or water body! All buildings must sit on dry, elevated ground safely back from water banks.
+   - VILLAGE MAIN ROAD UNIFORMITY: When designing a village or settlement along a main road ("roads"), space buildings with clean uniformity along both sides of the street:
+     * Set back 9 to 12 meters from the road centerline.
+     * Space buildings 15 to 22 meters apart so they do not crowd or collide.
+     * Orient each building so its front door faces directly toward the village street.
+   - RURAL & WILDERNESS CLEARINGS: In rural or mountain areas away from roads, intersperse cottages naturally across scenic hillside clearings and meadows, keeping well clear of water channels.
+   - WATERMILL: Sits on the dry bank edge immediately beside the river with its wooden wheel in the current, never submerged out in the channel.
+   - In "landmarks", place real enterable buildings and living village props:
+     * "tavern": Large walk-in tavern with stone fireplace, bar counter, seated patrons with mugs, and upstairs inn loft.
+     * "blacksmith": Walk-in forge with glowing coal bed, iron anvil, and animated blacksmith hammering with flying sparks!
+     * "cottage": Storybook thatched or slate-roof cottage with stone quoins and warm lantern windows.
+     * "watermill": Riverbank timber mill with an active overshot spinning waterwheel.
+     * "windmill": Hilltop timber windmill with rotating wooden sail blades.
+     * "shrine" / "temple": Sacred stone sanctum with glowing braziers.
+     * Village life: "marketStall" awnings, "crossroadsSignpost", "fence" split-rail pens enclosing "chicken" props and "pastureCow"/"pasturePig", "tetheredHorses" outside the tavern, "well" stone well, "hangingLampPost" posts, "rakingVillager", and "roadVillager" strolling villagers!
+
+4. BOTW CANOPY FOLIAGE & TREE ECOSYSTEM:
+   - In "landmarks", populate rich tree and botanical species:
+     * "oakTree": Breath of the Wild style painterly oak with normal-transferred leaf puffs.
+     * "birchTree": Papery white bark with fluttering airy leaf clusters.
+     * "willowTree": Weeping willow with drooping boughs and graceful leaning trunk.
+     * "cherryBlossom": Vibrant pink fantasy blossom canopy with falling petal aura.
+     * "pineTree" / "conifer": Tiered evergreen alpine conifer with wind sway.
+     * "hollowMagicTree": Ancient hollow elder oak with glowing mystical core and honey beehives.
+     * "tropicalTree": Giant banyan tree with hanging liana vines.
+     * "exoticPlant" & "fern": Lush botanical undergrowth.
+
+5. ENTERABLE 3D CRYSTAL CAVES & GROTTOS:
+   - Carve 1 or 2 enterable hillside grottos with "caves":
+     * Include glowing blue/amber crystal clusters ("crystalColor": "#38BDF8", "crystalDensity": 1.2).
+     * Include subterranean spring pool ("hasSpring": true) and walkable Jolt physics tunnel floor.
+
+6. INTERACTIVE & JOLT PHYSICS GAMEPLAY:
+   - "physicsBoulder": Pushable rigid body boulders on slopes.
+   - "bounceSpring": Interactive launch springs that propel the hero high into the air.
+   - "savePlinth": Golden checkpoint save plinth.
+   - "campfire": Cozy crackling campfire with warm lighting and smoke embers.
+   - "treasure" & "portal": Treasure chests and level transition portals.
+
+7. ATMOSPHERE & LIGHTING:
+   - "fogDensity" (0.015..0.06): Soft atmospheric distance haze.
+   - "timeOfDay": "sunrise" | "noon" | "sunset" | "dusk" | "night".
+   - Non-snowy mountains: Set "mountainConfig.snowStartHeight": 28 so mountains remain lush green and rocky rather than white snow, unless the user explicitly asks for winter/ice!
+
 If the user asks for an empty ocean / clear land / start over with water only, set "oceanOnly": true, "biome": "island", "sky": "sunny", "weather": "none", and leave arrays empty.
+
 {
   "summary": string,
   "oceanOnly": boolean,
   "biome": "meadow" | "island" | "forest" | "snow" | "desert" | "cave" | "swamp" | "night",
   "sky": "sunny" | "golden" | "night" | "mist" | "storm" | "cave",
   "weather": "none" | "fireflies" | "leaves" | "rain" | "snow",
+  "fogDensity": number (0.015..0.08),
+  "timeOfDay": "sunrise" | "noon" | "sunset" | "dusk" | "night",
   "heroSpawn": [x (-110..110), z (-110..110)],
-  "proceduralPreset": "nottinghamHighlands" | "alpineCrags" | "terracedCanyon" | "riverGorge" | "volcanicCaldera" (optional whole-island multi-octave landform & hydraulic erosion preset),
+  "proceduralPreset": "nottinghamHighlands" | "alpineCrags" | "terracedCanyon" | "riverGorge" | "volcanicCaldera",
   "proceduralConfig": {
-    "cliffSlopeThreshold": number (0.25..0.8),
-    "autoSlopeBlend": number (0..1),
-    "triplanarStrength": number (0..1.5),
-    "microNormalStrength": number (0..1.3),
-    "curvatureMoss": number (0..1.2),
-    "erosionStrength": number (0..1)
+    "cliffSlopeThreshold": number (0.25..0.8, default 0.45),
+    "autoSlopeBlend": number (0..1, default 0.65),
+    "triplanarStrength": number (0..1.5, default 1.0),
+    "microNormalStrength": number (0..1.3, default 0.85),
+    "curvatureMoss": number (0..1.2, default 0.75),
+    "erosionStrength": number (0..1, default 0.6)
   },
   "mountainConfig": {
     "rockStartHeight": number (3..10),
-    "snowStartHeight": number (7..28 — use 28 if not snowy!),
+    "snowStartHeight": number (7..28 — strictly use 28 if not snowy!),
     "noiseType": "fbm" | "ridged" | "billow" | "terraced",
     "roughness": number (0.2..1.0)
   },
-  "mountains": [ (0 to 5 peaks/plateaus sculpted onto the island heightmap)
+  "mountains": [ (0 to 5 sculpted peaks or plateaus)
     {
       "x": number (-100..100),
       "z": number (-100..100),
       "radiusX": number (14..65),
       "radiusZ": number (14..65),
-      "height": number (4..22),
+      "height": number (4..24),
       "falloff": "smooth" | "dome" | "peak" | "plateau",
       "spiralPath": {
         "enabled": boolean,
@@ -1179,7 +1251,7 @@ If the user asks for an empty ocean / clear land / start over with water only, s
       }
     }
   ],
-  "caves": [ (0 to 2 enterable crystal caves carved into hillsides)
+  "caves": [ (0 to 2 enterable hillside crystal caverns)
     {
       "name": string,
       "x": number (-95..95),
@@ -1191,31 +1263,35 @@ If the user asks for an empty ocean / clear land / start over with water only, s
       "hasSpring": boolean
     }
   ],
-  "roads": [ (custom dirt trails beyond mountain spiral paths)
+  "roads": [ (custom dirt/cobble trails with recessed depth and border wildflowers/boulders)
     {
       "name": string,
-      "points": [[x, z], ...],
+      "points": [[x, z], ... (at least 2 points)],
       "width": number (1.6..5.0),
-      "borderScatter": "none" | "wildflowers" | "grass" | "boulders" | "mixed"
+      "borderScatter": "wildflowers" | "grass" | "boulders" | "mixed" | "none"
     }
   ],
-  "waterBodies": [
+  "waterBodies": [ (1 to 3 rivers, lakes, streams, or waterfall ponds)
     {
-      "kind": "lake" | "river" | "pond",
+      "kind": "river" | "lake" | "pond" | "stream",
       "name": string,
       "center": [x, z],
-      "radiusX": number (8..35),
-      "radiusZ": number (8..35),
+      "points": [[x, z], ... (optional polyline points for curving rivers)],
+      "radiusX": number (8..38),
+      "radiusZ": number (8..38),
+      "width": number (4..16),
       "waterColor": "#RRGGBB"
     }
   ],
-  "landmarks": [ (optional trees/props/checkPoints/savePlinths to place on terrain)
+  "landmarks": [ (6 to 24 walk-in buildings, bridges, village props, diverse trees & physics contraptions)
     {
-      "kind": "oakTree" | "pineTree" | "savePlinth" | "campfire" | "treasure" | "portal",
+      "kind": "tavern" | "blacksmith" | "cottage" | "watermill" | "windmill" | "shrine" | "temple" | "stoneArchBridge" | "ropeBridge" | "marketStall" | "crossroadsSignpost" | "fence" | "well" | "tetheredHorses" | "freePastureHorse" | "chicken" | "pastureCow" | "pasturePig" | "villageDog" | "hangingLampPost" | "rakingVillager" | "roadVillager" | "weatheredStonePath" | "oakTree" | "birchTree" | "willowTree" | "cherryBlossom" | "pineTree" | "hollowMagicTree" | "tropicalTree" | "exoticPlant" | "fern" | "physicsBoulder" | "bounceSpring" | "savePlinth" | "campfire" | "treasure" | "portal",
       "name": string,
       "x": number (-110..110),
       "z": number (-110..110),
-      "scale": number (0.8..2.6),
+      "rotationDeg": number (-180..180),
+      "scale": number (0.8..2.5),
+      "tint": "#RRGGBB" (optional tint for stalls, fences, chickens),
       "dialogueOrNote": string
     }
   ]

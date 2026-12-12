@@ -1660,6 +1660,11 @@ export function applyRpgAiToStore(
       if (!isInterior && Math.abs(bx) < 8 && bz > -8) {
         bx = idx % 2 === 0 ? -14 : 14;
       }
+      if (!isInterior && lvl.terrain) {
+        const safe = findSafeDryPlacement(lvl.terrain, bx, bz, 5.5);
+        bx = safe.x;
+        bz = safe.z;
+      }
       if (bKind === 'tavern' && !placedTavernPos) placedTavernPos = [bx, bz];
       if (bKind === 'cottage' && !placedCottagePos) placedCottagePos = [bx, bz];
 
@@ -2047,6 +2052,125 @@ export function applyRpgAiToStore(
   );
 }
 
+function isPointInWaterBody(
+  terrain: TerrainData,
+  x: number,
+  z: number,
+  safetyMargin = 4.5
+): boolean {
+  const sampledH = sampleTerrainHeight(terrain, x, z);
+  if (sampledH <= IslandTerrain.waterLevel + 0.65) {
+    return true;
+  }
+
+  const bodies = terrain.waterBodies ?? [];
+  for (const wb of bodies) {
+    if (wb.kind === 'river' || wb.kind === 'stream') {
+      const pts: [number, number][] =
+        wb.points && wb.points.length >= 2
+          ? wb.points
+          : [
+              [wb.center[0] - wb.radiusX * 0.5, wb.center[1]] as [number, number],
+              [wb.center[0] + wb.radiusX * 0.5, wb.center[1]] as [number, number],
+            ];
+      const riverHalfWidth = Math.max(2.0, wb.width * 0.5) + safetyMargin;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [x1, z1] = pts[i];
+        const [x2, z2] = pts[i + 1];
+        const dx = x2 - x1;
+        const dz = z2 - z1;
+        const lenSq = dx * dx + dz * dz;
+        let t = 0;
+        if (lenSq > 0.0001) {
+          t = Math.max(0, Math.min(1, ((x - x1) * dx + (z - z1) * dz) / lenSq));
+        }
+        const px = x1 + t * dx;
+        const pz = z1 + t * dz;
+        const dist = Math.hypot(x - px, z - pz);
+        if (dist <= riverHalfWidth) {
+          return true;
+        }
+      }
+    } else {
+      const rx = Math.max(3, wb.radiusX + safetyMargin);
+      const rz = Math.max(3, wb.radiusZ + safetyMargin);
+      const normDist = Math.hypot((x - wb.center[0]) / rx, (z - wb.center[1]) / rz);
+      if (normDist <= 1.0) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function findSafeDryPlacement(
+  terrain: TerrainData,
+  startX: number,
+  startZ: number,
+  safetyMargin = 6.0
+): { x: number; z: number } {
+  if (!isPointInWaterBody(terrain, startX, startZ, safetyMargin)) {
+    return { x: startX, z: startZ };
+  }
+
+  for (let r = 4; r <= 65; r += 2.5) {
+    const angleSteps = Math.max(12, Math.floor(r * 2.4));
+    for (let a = 0; a < angleSteps; a++) {
+      const theta = (a / angleSteps) * Math.PI * 2;
+      const testX = startX + Math.cos(theta) * r;
+      const testZ = startZ + Math.sin(theta) * r;
+      if (Math.abs(testX) > 115 || Math.abs(testZ) > 115) continue;
+      if (!isPointInWaterBody(terrain, testX, testZ, safetyMargin)) {
+        const h = sampleTerrainHeight(terrain, testX, testZ);
+        if (h >= IslandTerrain.waterLevel + 1.2) {
+          return { x: testX, z: testZ };
+        }
+      }
+    }
+  }
+
+  return { x: startX, z: startZ };
+}
+
+function getClosestRoadPointAndNormal(
+  road: RoadSpline,
+  x: number,
+  z: number
+): {
+  pt: [number, number];
+  tangent: [number, number];
+  normal: [number, number];
+  dist: number;
+} | null {
+  const pts = road.points;
+  if (!pts || pts.length < 2) return null;
+  let bestDist = Infinity;
+  let bestPt: [number, number] = [pts[0][0], pts[0][1]];
+  let bestTangent: [number, number] = [1, 0];
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x1, z1] = pts[i];
+    const [x2, z2] = pts[i + 1];
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.001) continue;
+    const t = Math.max(0, Math.min(1, ((x - x1) * dx + (z - z1) * dz) / (len * len)));
+    const px = x1 + t * dx;
+    const pz = z1 + t * dz;
+    const dist = Math.hypot(x - px, z - pz);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestPt = [px, pz];
+      bestTangent = [dx / len, dz / len];
+    }
+  }
+
+  const normal: [number, number] = [-bestTangent[1], bestTangent[0]];
+  return { pt: bestPt, tangent: bestTangent, normal, dist: bestDist };
+}
+
 export function applyWorldTerraformToStore(
   store: MakerStore,
   raw: Record<string, unknown>,
@@ -2319,6 +2443,15 @@ export function applyWorldTerraformToStore(
     if (!entry || typeof entry !== 'object') return;
     const w = entry as Record<string, unknown>;
     const centerArr = Array.isArray(w.center) ? w.center : [0, 0];
+    const ptsRaw = Array.isArray(w.points) ? w.points : undefined;
+    const points: [number, number][] | undefined = ptsRaw
+      ? ptsRaw
+          .filter((pt) => Array.isArray(pt) && pt.length >= 2)
+          .map((pt) => [
+            num((pt as unknown[])[0], 0, -125, 125),
+            num((pt as unknown[])[1], 0, -125, 125),
+          ])
+      : undefined;
     const wb: WaterBodyConfig = {
       id: uid(),
       name: str(w.name, `AI Water ${idx + 1}`),
@@ -2327,6 +2460,7 @@ export function applyWorldTerraformToStore(
         num(centerArr[0], -20, -110, 110),
         num(centerArr[1], 20, -110, 110),
       ],
+      points: points && points.length >= 2 ? points : undefined,
       radiusX: num(w.radiusX, 16, 5, 45),
       radiusZ: num(w.radiusZ, 14, 5, 45),
       width: num(w.width, 8, 3, 18),
@@ -2426,57 +2560,532 @@ export function applyWorldTerraformToStore(
 
   // Optional Hero Spawn & Landmarks
   const heroSpawnArr = Array.isArray(raw.heroSpawn) ? raw.heroSpawn : null;
-  const heroBoard = heroSpawnArr
-    ? levelWorldToBoard(
-        { ...lvl, terrain: nextTerrain },
-        num(heroSpawnArr[0], 0, -120, 120),
-        num(heroSpawnArr[1], 0, -120, 120)
-      )
-    : undefined;
+  let safeHeroX = heroSpawnArr ? num(heroSpawnArr[0], 0, -120, 120) : undefined;
+  let safeHeroZ = heroSpawnArr ? num(heroSpawnArr[1], 0, -120, 120) : undefined;
+  if (safeHeroX !== undefined && safeHeroZ !== undefined) {
+    const dry = findSafeDryPlacement(nextTerrain, safeHeroX, safeHeroZ, 3.5);
+    safeHeroX = dry.x;
+    safeHeroZ = dry.z;
+  }
+  const heroBoard =
+    safeHeroX !== undefined && safeHeroZ !== undefined
+      ? levelWorldToBoard({ ...lvl, terrain: nextTerrain }, safeHeroX, safeHeroZ)
+      : undefined;
 
+  const placedBuildingCenters: { x: number; z: number }[] = [];
   const extraEntities: LevelEntity[] = [];
   const rawLandmarks = Array.isArray(raw.landmarks) ? raw.landmarks : [];
-  rawLandmarks.slice(0, 12).forEach((entry) => {
+  const allActiveRoads = nextTerrain.roads ?? [];
+  const allActiveWater = nextTerrain.waterBodies ?? [];
+
+  rawLandmarks.slice(0, 32).forEach((entry) => {
     if (!entry || typeof entry !== 'object') return;
     const l = entry as Record<string, unknown>;
-    const lKind = str(l.kind, 'oakTree');
-    const pt = levelWorldToBoard(
-      { ...lvl, terrain: nextTerrain },
-      num(l.x, 0, -115, 115),
-      num(l.z, 0, -115, 115)
-    );
+    const lKind = str(l.kind, 'oakTree').trim();
+    const rawX = num(l.x, 0, -115, 115);
+    const rawZ = num(l.z, 0, -115, 115);
     const lName = str(l.name, lKind);
-    const lScale = num(l.scale, 1.1, 0.5, 2.8);
-    if (lKind === 'savePlinth' || lKind === 'campfire') {
+    let finalScale = num(l.scale, 1.1, 0.5, 3.2);
+    const rotDeg = num(l.rotationDeg, 0, -180, 180);
+    let finalRotRad = (rotDeg * Math.PI) / 180;
+    const notesStr = str(l.dialogueOrNote, '');
+    const tintStr = typeof l.tint === 'string' && l.tint ? l.tint : undefined;
+
+    let finalWorldX = rawX;
+    let finalWorldZ = rawZ;
+
+    // 1. Bridges (Stone Arch River Bridge & Peak Rope Bridge)
+    if (lKind === 'stoneArchBridge' || lKind === 'ropeBridge') {
+      const riverWb = allActiveWater.find(
+        (w) => w.kind === 'river' || w.kind === 'stream'
+      );
+      if (riverWb) {
+        const pts: [number, number][] =
+          riverWb.points && riverWb.points.length >= 2
+            ? riverWb.points
+            : [
+                [riverWb.center[0] - riverWb.radiusX * 0.5, riverWb.center[1]],
+                [riverWb.center[0] + riverWb.radiusX * 0.5, riverWb.center[1]],
+              ];
+        let bestDist = Infinity;
+        let bestPt: [number, number] = pts[0];
+        let bestTangent: [number, number] = [1, 0];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const [x1, z1] = pts[i];
+          const [x2, z2] = pts[i + 1];
+          const dx = x2 - x1;
+          const dz = z2 - z1;
+          const len = Math.hypot(dx, dz);
+          if (len < 0.001) continue;
+          const t = Math.max(0, Math.min(1, ((rawX - x1) * dx + (rawZ - z1) * dz) / (len * len)));
+          const px = x1 + t * dx;
+          const pz = z1 + t * dz;
+          const dist = Math.hypot(rawX - px, rawZ - pz);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPt = [px, pz];
+            bestTangent = [dx / len, dz / len];
+          }
+        }
+        finalWorldX = bestPt[0];
+        finalWorldZ = bestPt[1];
+
+        // Check if there is an active road crossing near this river spot
+        let nearbyRoadTangent: [number, number] | null = null;
+        for (const road of allActiveRoads) {
+          const info = getClosestRoadPointAndNormal(road, finalWorldX, finalWorldZ);
+          if (info && info.dist <= 16.0) {
+            nearbyRoadTangent = info.tangent;
+            break;
+          }
+        }
+
+        if (nearbyRoadTangent) {
+          finalRotRad = Math.atan2(nearbyRoadTangent[0], nearbyRoadTangent[1]);
+        } else {
+          // River normal across the banks: (-bestTangent[1], bestTangent[0])
+          const crossX = -bestTangent[1];
+          const crossZ = bestTangent[0];
+          finalRotRad = Math.atan2(crossX, crossZ);
+        }
+
+        const riverWidth = riverWb.width ?? 8;
+        const requiredSpan = riverWidth + 5.0;
+        const baseSpan = lKind === 'stoneArchBridge' ? 15.0 : 13.6;
+        finalScale = Math.max(finalScale, requiredSpan / baseSpan);
+      } else {
+        // No river: align along nearest road if present
+        for (const road of allActiveRoads) {
+          const info = getClosestRoadPointAndNormal(road, rawX, rawZ);
+          if (info && info.dist <= 12.0) {
+            finalWorldX = info.pt[0];
+            finalWorldZ = info.pt[1];
+            finalRotRad = Math.atan2(info.tangent[0], info.tangent[1]);
+            break;
+          }
+        }
+      }
+
+      const pt = levelWorldToBoard(
+        { ...lvl, terrain: nextTerrain },
+        finalWorldX,
+        finalWorldZ
+      );
       const ent = createEntity('prop', lName, pt.x, pt.y, {
-        propPreset: lKind === 'savePlinth' ? 'savePlinth' : 'campfire',
-        scale: lScale,
-        notes: str(l.dialogueOrNote, ''),
+        notes: `RPG Prop: ${lKind}${notesStr ? ` | ${notesStr}` : ''}`,
+        scale: finalScale,
+        rotation: finalRotRad,
+        styleTint: tintStr,
       });
       extraEntities.push(ent);
-    } else if (lKind === 'treasure' || lKind === 'portal') {
+      return;
+    }
+
+    // 2. Watermill: beside riverbank with wheel in current, mill house on dry ground
+    if (lKind === 'watermill') {
+      const riverWb = allActiveWater.find(
+        (w) => w.kind === 'river' || w.kind === 'stream'
+      );
+      if (riverWb) {
+        const pts: [number, number][] =
+          riverWb.points && riverWb.points.length >= 2
+            ? riverWb.points
+            : [
+                [riverWb.center[0] - riverWb.radiusX * 0.5, riverWb.center[1]],
+                [riverWb.center[0] + riverWb.radiusX * 0.5, riverWb.center[1]],
+              ];
+        let bestDist = Infinity;
+        let bestPt: [number, number] = pts[0];
+        let bestTangent: [number, number] = [1, 0];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const [x1, z1] = pts[i];
+          const [x2, z2] = pts[i + 1];
+          const dx = x2 - x1;
+          const dz = z2 - z1;
+          const len = Math.hypot(dx, dz);
+          if (len < 0.001) continue;
+          const t = Math.max(0, Math.min(1, ((rawX - x1) * dx + (rawZ - z1) * dz) / (len * len)));
+          const px = x1 + t * dx;
+          const pz = z1 + t * dz;
+          const dist = Math.hypot(rawX - px, rawZ - pz);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPt = [px, pz];
+            bestTangent = [dx / len, dz / len];
+          }
+        }
+        const rNormal: [number, number] = [-bestTangent[1], bestTangent[0]];
+        const side = ((rawX - bestPt[0]) * rNormal[0] + (rawZ - bestPt[1]) * rNormal[1]) >= 0 ? 1 : -1;
+        const riverHalfWidth = Math.max(2.0, riverWb.width * 0.5);
+        const millDist = riverHalfWidth + 3.2;
+        const millX = bestPt[0] + rNormal[0] * (side * millDist);
+        const millZ = bestPt[1] + rNormal[1] * (side * millDist);
+        const safe = findSafeDryPlacement(nextTerrain, millX, millZ, 2.8);
+        finalWorldX = safe.x;
+        finalWorldZ = safe.z;
+        finalRotRad = Math.atan2(bestTangent[0], bestTangent[1]);
+      } else {
+        const safe = findSafeDryPlacement(nextTerrain, rawX, rawZ, 4.5);
+        finalWorldX = safe.x;
+        finalWorldZ = safe.z;
+      }
+      placedBuildingCenters.push({ x: finalWorldX, z: finalWorldZ });
+
+      const pt = levelWorldToBoard(
+        { ...lvl, terrain: nextTerrain },
+        finalWorldX,
+        finalWorldZ
+      );
+      const ent = createEntity('prop', lName, pt.x, pt.y, {
+        notes: `RPG Prop: ${lKind}${notesStr ? ` | ${notesStr}` : ''}`,
+        scale: Math.max(1.0, Math.min(1.3, finalScale)),
+        rotation: finalRotRad,
+        styleTint: tintStr,
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    // 3. Full-Sized Walk-In Enterable Architecture (Tavern, Blacksmith, Cottage, Windmill, Shrines)
+    if (
+      lKind === 'tavern' ||
+      lKind === 'blacksmith' ||
+      lKind === 'cottage' ||
+      lKind === 'windmill' ||
+      lKind === 'shrine' ||
+      lKind === 'temple' ||
+      lKind === 'scifiBuilding' ||
+      lKind === 'modernBuilding'
+    ) {
+      let nearestRoadInfo: {
+        road: RoadSpline;
+        pt: [number, number];
+        tangent: [number, number];
+        normal: [number, number];
+        dist: number;
+      } | null = null;
+
+      for (const road of allActiveRoads) {
+        const info = getClosestRoadPointAndNormal(road, rawX, rawZ);
+        if (info && info.dist <= 32.0) {
+          if (!nearestRoadInfo || info.dist < nearestRoadInfo.dist) {
+            nearestRoadInfo = { road, ...info };
+          }
+        }
+      }
+
+      if (nearestRoadInfo) {
+        // Village settlement context: ensure road uniformity & proper setback on both sides of the street
+        const { pt, tangent, normal } = nearestRoadInfo;
+        const toRawX = rawX - pt[0];
+        const toRawZ = rawZ - pt[1];
+        let preferredSide = (toRawX * normal[0] + toRawZ * normal[1]) >= 0 ? 1 : -1;
+        const setback = Math.max(9.0, Math.min(12.5, (nearestRoadInfo.road.width ?? 3.0) * 0.5 + 8.5));
+
+        let candX = pt[0] + normal[0] * (preferredSide * setback);
+        let candZ = pt[1] + normal[1] * (preferredSide * setback);
+
+        // If preferred side is in water or steep riverbank, flip to opposite side of the road!
+        if (isPointInWaterBody(nextTerrain, candX, candZ, 5.5)) {
+          const oppX = pt[0] - normal[0] * (preferredSide * setback);
+          const oppZ = pt[1] - normal[1] * (preferredSide * setback);
+          if (!isPointInWaterBody(nextTerrain, oppX, oppZ, 5.5)) {
+            candX = oppX;
+            candZ = oppZ;
+            preferredSide = -preferredSide;
+          }
+        }
+
+        // Ensure uniform spacing along road (at least 14.5m apart from previously placed buildings)
+        let attempts = 0;
+        while (attempts < 6) {
+          const tooClose = placedBuildingCenters.some(
+            (b) => Math.hypot(candX - b.x, candZ - b.z) < 14.5
+          );
+          if (!tooClose) break;
+          const slideOffset = (attempts % 2 === 0 ? 1 : -1) * (15.0 * Math.ceil((attempts + 1) / 2));
+          const nextRoadPtX = pt[0] + tangent[0] * slideOffset;
+          const nextRoadPtZ = pt[1] + tangent[1] * slideOffset;
+          candX = nextRoadPtX + normal[0] * (preferredSide * setback);
+          candZ = nextRoadPtZ + normal[1] * (preferredSide * setback);
+          attempts++;
+        }
+
+        const safe = findSafeDryPlacement(nextTerrain, candX, candZ, 5.5);
+        finalWorldX = safe.x;
+        finalWorldZ = safe.z;
+
+        // Front door faces directly toward the road centerline
+        const toRoadX = pt[0] - finalWorldX;
+        const toRoadZ = pt[1] - finalWorldZ;
+        if (Math.hypot(toRoadX, toRoadZ) > 0.1) {
+          finalRotRad = Math.atan2(toRoadX, toRoadZ);
+        }
+      } else {
+        // Rural / Wilderness context: naturally interspersed across clearings
+        let candX = rawX;
+        let candZ = rawZ;
+        let attempts = 0;
+        while (attempts < 5) {
+          const tooClose = placedBuildingCenters.some(
+            (b) => Math.hypot(candX - b.x, candZ - b.z) < 14.0
+          );
+          if (!tooClose) break;
+          candX += attempts % 2 === 0 ? 18 : -18;
+          candZ += attempts > 2 ? 16 : -16;
+          attempts++;
+        }
+        const safe = findSafeDryPlacement(nextTerrain, candX, candZ, 6.0);
+        finalWorldX = safe.x;
+        finalWorldZ = safe.z;
+      }
+
+      placedBuildingCenters.push({ x: finalWorldX, z: finalWorldZ });
+
+      const pt = levelWorldToBoard(
+        { ...lvl, terrain: nextTerrain },
+        finalWorldX,
+        finalWorldZ
+      );
+      const ent = createEntity('prop', lName, pt.x, pt.y, {
+        notes: `RPG Prop: ${lKind}${notesStr ? ` | ${notesStr}` : ''}`,
+        scale: Math.max(1.0, Math.min(1.3, finalScale)),
+        rotation: finalRotRad,
+        styleTint: tintStr,
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    // 4. Living Village Elements & Props (Market stalls, fences, chickens, villagers, dogs)
+    if (
+      lKind === 'marketStall' ||
+      lKind === 'crossroadsSignpost' ||
+      lKind === 'fence' ||
+      lKind === 'well' ||
+      lKind === 'tetheredHorses' ||
+      lKind === 'freePastureHorse' ||
+      lKind === 'chicken' ||
+      lKind === 'pastureCow' ||
+      lKind === 'pasturePig' ||
+      lKind === 'villageDog' ||
+      lKind === 'hangingLampPost' ||
+      lKind === 'rakingVillager' ||
+      lKind === 'roadVillager' ||
+      lKind === 'weatheredStonePath' ||
+      lKind === 'runePuzzle' ||
+      lKind === 'stonePillar'
+    ) {
+      if (
+        (lKind === 'marketStall' || lKind === 'hangingLampPost' || lKind === 'crossroadsSignpost') &&
+        allActiveRoads.length > 0
+      ) {
+        for (const road of allActiveRoads) {
+          const info = getClosestRoadPointAndNormal(road, rawX, rawZ);
+          if (info && info.dist <= 16.0) {
+            const side = ((rawX - info.pt[0]) * info.normal[0] + (rawZ - info.pt[1]) * info.normal[1]) >= 0 ? 1 : -1;
+            const roadsideDist = (road.width ?? 3.0) * 0.5 + 1.2;
+            const vergeX = info.pt[0] + info.normal[0] * (side * roadsideDist);
+            const vergeZ = info.pt[1] + info.normal[1] * (side * roadsideDist);
+            finalWorldX = vergeX;
+            finalWorldZ = vergeZ;
+            const toRoadX = info.pt[0] - finalWorldX;
+            const toRoadZ = info.pt[1] - finalWorldZ;
+            if (Math.hypot(toRoadX, toRoadZ) > 0.1) {
+              finalRotRad = Math.atan2(toRoadX, toRoadZ);
+            }
+            break;
+          }
+        }
+      }
+
+      const safe = findSafeDryPlacement(nextTerrain, finalWorldX, finalWorldZ, 3.5);
+      finalWorldX = safe.x;
+      finalWorldZ = safe.z;
+
+      const pt = levelWorldToBoard(
+        { ...lvl, terrain: nextTerrain },
+        finalWorldX,
+        finalWorldZ
+      );
+      const ent = createEntity('prop', lName, pt.x, pt.y, {
+        notes: `RPG Prop: ${lKind}${notesStr ? ` | ${notesStr}` : ''}`,
+        scale: finalScale,
+        rotation: finalRotRad,
+        styleTint: tintStr,
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    // 5. Interactive Gameplay & Jolt Physics Props
+    if (lKind === 'savePlinth' || lKind === 'campfire') {
+      const safe = findSafeDryPlacement(nextTerrain, rawX, rawZ, 3.5);
+      finalWorldX = safe.x;
+      finalWorldZ = safe.z;
+      const pt = levelWorldToBoard({ ...lvl, terrain: nextTerrain }, finalWorldX, finalWorldZ);
+      const ent = createEntity('prop', lName, pt.x, pt.y, {
+        propPreset: lKind === 'savePlinth' ? 'savePlinth' : 'campfire',
+        scale: finalScale,
+        notes: notesStr,
+        rotation: finalRotRad,
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    if (lKind === 'treasure' || lKind === 'portal') {
+      const safe = findSafeDryPlacement(nextTerrain, rawX, rawZ, 3.5);
+      finalWorldX = safe.x;
+      finalWorldZ = safe.z;
+      const pt = levelWorldToBoard({ ...lvl, terrain: nextTerrain }, finalWorldX, finalWorldZ);
       const ent = createEntity(
         lKind === 'treasure' ? 'treasure' : 'portal',
         lName,
         pt.x,
         pt.y,
         {
-          scale: lScale,
-          notes: str(l.dialogueOrNote, ''),
+          scale: finalScale,
+          notes: notesStr,
+          rotation: finalRotRad,
         }
       );
       extraEntities.push(ent);
-    } else {
+      return;
+    }
+
+    if (lKind === 'physicsBoulder' || lKind === 'boulder') {
+      const safe = findSafeDryPlacement(nextTerrain, rawX, rawZ, 3.0);
+      finalWorldX = safe.x;
+      finalWorldZ = safe.z;
+      const pt = levelWorldToBoard({ ...lvl, terrain: nextTerrain }, finalWorldX, finalWorldZ);
+      const ent = createEntity('prop', lName, pt.x, pt.y, {
+        notes: 'Physics Boulder (Jolt RigidBody)',
+        scale: finalScale,
+        rotation: finalRotRad,
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    if (lKind === 'bounceSpring' || lKind === 'launchPad') {
+      const safe = findSafeDryPlacement(nextTerrain, rawX, rawZ, 3.0);
+      finalWorldX = safe.x;
+      finalWorldZ = safe.z;
+      const pt = levelWorldToBoard({ ...lvl, terrain: nextTerrain }, finalWorldX, finalWorldZ);
+      const ent = createEntity('prop', lName, pt.x, pt.y, {
+        propPreset: 'boostPad',
+        notes: 'Launch Spring (Jolt Impulse)',
+        scale: finalScale,
+        rotation: finalRotRad,
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    // 6. Specialized Botanical / RPG Flora Props
+    if (
+      lKind === 'hollowMagicTree' ||
+      lKind === 'tropicalTree' ||
+      lKind === 'exoticPlant' ||
+      lKind === 'fern'
+    ) {
+      const safe = findSafeDryPlacement(nextTerrain, rawX, rawZ, 2.5);
+      finalWorldX = safe.x;
+      finalWorldZ = safe.z;
+      const pt = levelWorldToBoard({ ...lvl, terrain: nextTerrain }, finalWorldX, finalWorldZ);
+      const ent = createEntity('prop', lName, pt.x, pt.y, {
+        notes: `RPG Prop: ${lKind}${notesStr ? ` | ${notesStr}` : ''}`,
+        scale: finalScale,
+        rotation: finalRotRad,
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    // 7. BotW-Style Canopy Tree Species
+    if (lKind !== 'willowTree' && lKind !== 'weepingWillow') {
+      const safe = findSafeDryPlacement(nextTerrain, rawX, rawZ, 2.5);
+      finalWorldX = safe.x;
+      finalWorldZ = safe.z;
+    }
+    const pt = levelWorldToBoard({ ...lvl, terrain: nextTerrain }, finalWorldX, finalWorldZ);
+
+    if (lKind === 'birchTree' || lKind === 'birch') {
       const ent = createEntity('scenery', lName, pt.x, pt.y, {
-        scale: lScale,
+        scale: finalScale,
+        rotation: finalRotRad,
         canopyTree: {
-          ...createDefaultSpeciesConfig(lKind === 'pineTree' ? 'conifer' : 'oak'),
+          ...createDefaultSpeciesConfig('birch'),
+          enabled: true,
+          targetTrees: 'placedOnly',
+          barkStyle: 'birch',
+          canopyLeafColor: '#7ED321',
+        },
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    if (lKind === 'willowTree' || lKind === 'weepingWillow') {
+      const ent = createEntity('scenery', lName, pt.x, pt.y, {
+        scale: finalScale,
+        rotation: finalRotRad,
+        canopyTree: {
+          ...createDefaultSpeciesConfig('oak'),
+          enabled: true,
+          targetTrees: 'placedOnly',
+          silhouette: 'umbrella',
+          canopyLeafColor: '#85C744',
+          trunkLean: 0.35,
+        },
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    if (lKind === 'cherryBlossom' || lKind === 'blossomTree') {
+      const ent = createEntity('scenery', lName, pt.x, pt.y, {
+        scale: finalScale,
+        rotation: finalRotRad,
+        canopyTree: {
+          ...createDefaultSpeciesConfig('fantasy'),
+          enabled: true,
+          targetTrees: 'placedOnly',
+          canopyLeafSeason: 'blossom',
+          canopyLeafColor: '#F472B6',
+          foliageBaseColor: '#EC4899',
+        },
+      });
+      extraEntities.push(ent);
+      return;
+    }
+
+    if (lKind === 'pineTree' || lKind === 'conifer') {
+      const ent = createEntity('scenery', lName, pt.x, pt.y, {
+        scale: finalScale,
+        rotation: finalRotRad,
+        canopyTree: {
+          ...createDefaultSpeciesConfig('conifer'),
           enabled: true,
           targetTrees: 'placedOnly',
         },
       });
       extraEntities.push(ent);
+      return;
     }
+
+    // Default Oak Scenery
+    const ent = createEntity('scenery', lName, pt.x, pt.y, {
+      scale: finalScale,
+      rotation: finalRotRad,
+      canopyTree: {
+        ...createDefaultSpeciesConfig('oak'),
+        enabled: true,
+        targetTrees: 'placedOnly',
+      },
+    });
+    extraEntities.push(ent);
   });
 
   const nextVistaPreset = modifyExisting
@@ -2486,6 +3095,37 @@ export function applyWorldTerraformToStore(
       : biome === 'island'
         ? 'coastalArchipelago'
         : 'mistyHills';
+
+  const rawAtmo =
+    raw.atmosphere && typeof raw.atmosphere === 'object'
+      ? (raw.atmosphere as Record<string, unknown>)
+      : null;
+  const requestedFog =
+    typeof raw.fogDensity === 'number'
+      ? raw.fogDensity
+      : typeof rawAtmo?.fogDensity === 'number'
+      ? rawAtmo.fogDensity
+      : null;
+  const rawTimeOfDayVal =
+    raw.timeOfDay !== undefined
+      ? raw.timeOfDay
+      : rawAtmo?.timeOfDay;
+  const requestedTimeOfDay: number | undefined = (() => {
+    if (typeof rawTimeOfDayVal === 'number' && Number.isFinite(rawTimeOfDayVal)) {
+      return Math.max(0, Math.min(24, rawTimeOfDayVal));
+    }
+    if (typeof rawTimeOfDayVal === 'string') {
+      const lower = rawTimeOfDayVal.toLowerCase().trim();
+      if (lower.includes('sunrise') || lower.includes('dawn')) return 6.5;
+      if (lower.includes('noon') || lower.includes('midday')) return 12.0;
+      if (lower.includes('sunset') || lower.includes('golden')) return 18.0;
+      if (lower.includes('dusk') || lower.includes('twilight')) return 19.5;
+      if (lower.includes('night') || lower.includes('midnight')) return 23.0;
+      const parsedNum = parseFloat(lower);
+      if (!Number.isNaN(parsedNum)) return Math.max(0, Math.min(24, parsedNum));
+    }
+    return undefined;
+  })();
 
   store.updateProject(
     modifyExisting ? 'AI modify world terraform' : 'AI world terraform',
@@ -2509,17 +3149,20 @@ export function applyWorldTerraformToStore(
                 biome,
                 sky,
                 weather,
-                fog: modifyExisting
-                  ? current.fog
-                  : sky === 'mist'
-                    ? 0.42
-                    : sky === 'cave' || biome === 'cave'
-                      ? 0.3
-                      : 0.16,
+                fog:
+                  requestedFog !== null
+                    ? num(requestedFog, current.fog ?? 0.16, 0.005, 0.6)
+                    : modifyExisting
+                    ? current.fog
+                    : sky === 'mist'
+                      ? 0.42
+                      : sky === 'cave' || biome === 'cave'
+                        ? 0.3
+                        : 0.16,
                 vistaPreset: nextVistaPreset,
                 vistaItems: modifyExisting ? current.vistaItems : [],
                 sceneryTextures: modifyExisting ? current.sceneryTextures : undefined,
-                timeOfDay: modifyExisting ? current.timeOfDay : undefined,
+                timeOfDay: requestedTimeOfDay !== undefined ? requestedTimeOfDay : (modifyExisting ? current.timeOfDay : undefined),
                 terrain: {
                   ...nextTerrain,
                   revision: nextTerrain.revision + 1,

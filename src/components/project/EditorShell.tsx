@@ -6,6 +6,7 @@ import {
   Clapperboard,
   CloudSun,
   FileArchive,
+  Film,
   Layers,
   Lightbulb,
   Mountain,
@@ -16,6 +17,7 @@ import {
   Shapes,
   Sparkles,
   Sprout,
+  Sun,
   Trees,
   Undo2,
   User,
@@ -422,7 +424,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
             role="menu"
             aria-label="Create Maker Studios"
             style={{ top: createMenuPos.top, right: createMenuPos.right }}
-            className="fixed z-50 w-68 max-h-[calc(100dvh-100px)] overflow-y-auto maker-scroll rounded-2xl bg-[#FAF7EF] dark:bg-[#15251B] shadow-[0_8px_0_rgba(10,20,14,0.45)] border-[3px] border-[#365B43] py-2"
+            className="fixed z-50 w-72 max-h-[calc(100dvh-100px)] overflow-y-auto maker-scroll rounded-2xl bg-[#FAF7EF] dark:bg-[#15251B] shadow-[0_8px_0_rgba(10,20,14,0.45)] border-[3px] border-[#365B43] py-2"
           >
             <div className="px-3.5 py-1 text-[11px] font-black uppercase tracking-wider text-emerald-900 dark:text-[#F3C454]">
               Maker Studios
@@ -464,12 +466,21 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                 action: () => store.openTreeMaker(),
               },
               {
+                label: 'VFX & Particle Studio',
+                desc: 'Magic, bursts, fireflies & emitters',
+                Icon: Sparkles,
+                color: '#38BDF8',
+                action: () => store.setSelectedTab('vfx'),
+              },
+              {
                 label: 'Building Maker Kit',
                 desc: 'Modular walls, roofs & doors',
                 Icon: Box,
                 color: '#F59E0B',
                 action: () => {
                   store.setSelectedTab('world');
+                  store.setWorldEditorScope('level');
+                  store.setWorldViewMode('3d');
                   store.setActiveWorldDomain('buildings');
                   store.setWorldTool('add');
                 },
@@ -509,28 +520,52 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
             {[
               {
+                label: 'FX Library (Bottom Dock)',
+                desc: 'Campfires, waterfalls & magic emitters',
+                Icon: Sparkles,
+                color: '#F59E0B',
+                action: () => {
+                  store.setSelectedTab('world');
+                  store.setWorldEditorScope('level');
+                  store.setWorldViewMode('3d');
+                  store.setActiveWorldDomain('particleFx');
+                  store.setShowingFxLibrary(true);
+                },
+              },
+              {
+                label: 'Post FX & Lighting',
+                desc: 'Bloom glow, vignette & tone mapping',
+                Icon: Film,
+                color: '#EC4899',
+                action: () => store.setShowingPostFx(true),
+              },
+              {
                 label: 'Atmosphere & Sky',
+                desc: 'Sun, moon, fog, clouds & storm',
                 Icon: CloudSun,
                 color: '#38BDF8',
-                action: () => store.setShowingAtmosphereDrawer(!store.showingAtmosphereDrawer),
+                action: () => {
+                  store.setSelectedTab('world');
+                  store.setShowingAtmosphereDrawer(true);
+                },
+              },
+              {
+                label: 'Skybox & Lighting',
+                desc: 'Sky dome panorama & environment',
+                Icon: Sun,
+                color: '#0EA5E9',
+                action: () => store.setShowingSkybox(true),
               },
               {
                 label: 'Texture Maker',
+                desc: 'Procedural noise & tileable surfaces',
                 Icon: Layers,
                 color: '#F3C454',
                 action: () => store.setShowingTextureStudio(true),
               },
               {
-                label: 'FX Library',
-                Icon: Sparkles,
-                color: '#F59E0B',
-                action: () => {
-                  store.setSelectedTab('world');
-                  store.setShowingFxLibrary(true);
-                },
-              },
-              {
                 label: 'Vertex Paint',
+                desc: 'Hand-paint moss & foliage tint',
                 Icon: Paintbrush,
                 color: '#F3C454',
                 action: () =>
@@ -538,6 +573,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
               },
               {
                 label: 'Terrain Heightmap',
+                desc: 'Sculpt elevation, peaks & grottos',
                 Icon: Mountain,
                 color: '#2BB673',
                 action: () => store.setShowingTerrainEditor(true),
@@ -555,8 +591,13 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
                   }}
                   className="w-full px-3.5 py-1.5 flex items-center gap-2.5 text-left text-xs font-bold hover:bg-[#E4EFE2] dark:hover:bg-[#243C2E] transition-colors"
                 >
-                  <Icon size={14} style={{ color: item.color }} />
-                  <span>{item.label}</span>
+                  <Icon size={14} style={{ color: item.color }} className="shrink-0" />
+                  <div className="min-w-0">
+                    <div className="leading-tight">{item.label}</div>
+                    <div className="text-[10px] text-slate-500 dark:text-[#9CB0A3] font-medium leading-none">
+                      {item.desc}
+                    </div>
+                  </div>
                 </button>
               );
             })}

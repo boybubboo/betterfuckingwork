@@ -303,13 +303,18 @@ async function startServer(): Promise<void> {
     return out;
   };
 
+  const DEFAULT_OPENAI_COMPAT_BASE_URL = 'https://api.cheaperinference.com/v1';
+  const DEFAULT_OPENAI_COMPAT_MODEL = 'gpt-5.6-luna';
+
   const sanitizeAiPreferencesPayload = (raw: unknown) => {
     if (!raw || typeof raw !== 'object') return null;
     const rec = raw as Record<string, unknown>;
     const provider =
-      rec.provider === 'local' || rec.provider === 'openaiCompat'
+      rec.provider === 'gemini' ||
+      rec.provider === 'local' ||
+      rec.provider === 'openaiCompat'
         ? rec.provider
-        : 'gemini';
+        : 'openaiCompat';
     const tempRaw =
       typeof rec.temperature === 'number' && Number.isFinite(rec.temperature)
         ? Math.max(0, Math.min(1.2, rec.temperature))
@@ -331,15 +336,11 @@ async function startServer(): Promise<void> {
       openaiBaseUrl:
         typeof rec.openaiBaseUrl === 'string' && rec.openaiBaseUrl.trim()
           ? rec.openaiBaseUrl.trim().slice(0, 300)
-          : 'https://api.cheaperinference.com/v1',
+          : process.env.OPENAI_COMPAT_BASE_URL?.trim() || DEFAULT_OPENAI_COMPAT_BASE_URL,
       openaiModel:
         typeof rec.openaiModel === 'string' && rec.openaiModel.trim()
           ? rec.openaiModel.trim().slice(0, 160)
-          : 'gpt-4o-mini',
-      openaiApiKey:
-        typeof rec.openaiApiKey === 'string'
-          ? rec.openaiApiKey.trim().slice(0, 300)
-          : '',
+          : process.env.OPENAI_COMPAT_MODEL?.trim() || DEFAULT_OPENAI_COMPAT_MODEL,
       temperature: tempRaw,
       autoApplyOnGenerate:
         typeof rec.autoApplyOnGenerate === 'boolean' ? rec.autoApplyOnGenerate : true,
@@ -349,8 +350,8 @@ async function startServer(): Promise<void> {
 
   const getOpenAiCompatApiKey = (reqKey?: unknown): string =>
     (typeof reqKey === 'string' ? reqKey.trim() : '') ||
-    process.env.OPENAI_COMPAT_API_KEY?.trim() ||
     process.env.CHEAPER_INFERENCE_API_KEY?.trim() ||
+    process.env.OPENAI_COMPAT_API_KEY?.trim() ||
     '';
 
   app.get('/api/ai/preferences', (_req: Request, res: Response) => {
@@ -393,14 +394,14 @@ async function startServer(): Promise<void> {
     if (!openAiKey) {
       res.status(422).json({
         error:
-          'API key is not configured. Enter your CheaperInference API key in AI Preferences.',
+          'API key is not configured. Add CHEAPER_INFERENCE_API_KEY in Settings > Secrets, or enter an override API key in AI Preferences.',
       });
       return;
     }
     const rawBaseUrl =
       typeof body.baseUrl === 'string' && body.baseUrl.trim()
         ? body.baseUrl.trim()
-        : process.env.OPENAI_COMPAT_BASE_URL?.trim() || 'https://api.cheaperinference.com/v1';
+        : process.env.OPENAI_COMPAT_BASE_URL?.trim() || DEFAULT_OPENAI_COMPAT_BASE_URL;
 
     let safeBaseUrl: string;
     try {
@@ -454,9 +455,9 @@ async function startServer(): Promise<void> {
 
   app.get('/api/ai/status', (_req: Request, res: Response) => {
     const defaultOpenAiBaseUrl =
-      process.env.OPENAI_COMPAT_BASE_URL?.trim() || 'https://api.cheaperinference.com/v1';
+      process.env.OPENAI_COMPAT_BASE_URL?.trim() || DEFAULT_OPENAI_COMPAT_BASE_URL;
     const defaultOpenAiModel =
-      process.env.OPENAI_COMPAT_MODEL?.trim() || 'gpt-4o-mini';
+      process.env.OPENAI_COMPAT_MODEL?.trim() || DEFAULT_OPENAI_COMPAT_MODEL;
 
     res.json({
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
@@ -558,7 +559,7 @@ async function startServer(): Promise<void> {
     if (!openAiKey) {
       res.status(422).json({
         error:
-          'API key is not configured. Enter your CheaperInference API key in AI Preferences.',
+          'API key is not configured. Add CHEAPER_INFERENCE_API_KEY in Settings > Secrets, or enter an override API key in AI Preferences.',
       });
       return;
     }
@@ -566,7 +567,7 @@ async function startServer(): Promise<void> {
     const rawBaseUrl =
       typeof body.customBaseUrl === 'string' && body.customBaseUrl.trim()
         ? body.customBaseUrl.trim()
-        : process.env.OPENAI_COMPAT_BASE_URL?.trim() || 'https://api.cheaperinference.com/v1';
+        : process.env.OPENAI_COMPAT_BASE_URL?.trim() || DEFAULT_OPENAI_COMPAT_BASE_URL;
 
     let safeBaseUrl: string;
     try {
@@ -581,7 +582,7 @@ async function startServer(): Promise<void> {
     const model =
       typeof body.model === 'string' && body.model.trim()
         ? body.model.trim().slice(0, 120)
-        : process.env.OPENAI_COMPAT_MODEL?.trim() || 'gpt-4o-mini';
+        : process.env.OPENAI_COMPAT_MODEL?.trim() || DEFAULT_OPENAI_COMPAT_MODEL;
 
     try {
       const buildUpstreamBody = (withResponseFormat: boolean, withImage: boolean) => {

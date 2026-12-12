@@ -755,6 +755,38 @@ function buildLevelColliderGrid(level: GameLevel): CachedLevelColliderGrid {
             const [anX, anZ] = toWorld(-0.4 * s, -0.8 * s);
             addCircleCollider(cells, anX, anZ, 0.58 * s);
           }
+
+          // 8. Second-Story Mezzanine Safety Balustrade Collider
+          if (walkInSpec.hasSecondStory && walkInSpec.secondStoryDeck && walkInSpec.staircase) {
+            const deck = walkInSpec.secondStoryDeck;
+            const st = walkInSpec.staircase;
+            const secondFloorY = baseY + (walkInSpec.secondStoryFloorOffset ?? 2.8 * s);
+            const railingMinY = secondFloorY;
+            const railingMaxY = secondFloorY + 1.25 * s;
+
+            // Mezzanine railing along the front edge of the upper floor (lz = deck.maxZ)
+            if (st.minX < 0) {
+              // Staircase is on left wall: railing extends from stairs right edge to right wall
+              const railMinX = st.maxX + 0.15 * s;
+              const railMaxX = hw - wt - 0.15 * s;
+              if (railMaxX > railMinX + 0.4) {
+                const midX = (railMinX + railMaxX) * 0.5;
+                const halfLen = (railMaxX - railMinX) * 0.5;
+                const [rcX, rcZ] = toWorld(midX, deck.maxZ);
+                addObbCollider(cells, rcX, rcZ, yaw, halfLen, 0.12 * s, undefined, railingMinY, railingMaxY);
+              }
+            } else {
+              // Staircase is on right wall: railing extends from left wall to stairs left edge
+              const railMinX = -hw + wt + 0.15 * s;
+              const railMaxX = st.minX - 0.15 * s;
+              if (railMaxX > railMinX + 0.4) {
+                const midX = (railMinX + railMaxX) * 0.5;
+                const halfLen = (railMaxX - railMinX) * 0.5;
+                const [rcX, rcZ] = toWorld(midX, deck.maxZ);
+                addObbCollider(cells, rcX, rcZ, yaw, halfLen, 0.12 * s, undefined, railingMinY, railingMaxY);
+              }
+            }
+          }
           continue;
         }
 

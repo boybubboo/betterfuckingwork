@@ -7983,8 +7983,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             if (insideFootprint || inDoor) {
               const scY = Math.max(0.65, br.mesh.scale.y || 1);
               const bFloorY = br.mesh.position.y + spec.floorOffset;
-              const bCeilY = bFloorY + (spec.wallHeight / scY) * 0.95 * scY;
-              if (ey >= bFloorY - 0.8 && ey <= bCeilY + 0.6) {
+              const bCeilY =
+                bFloorY +
+                Math.max(spec.wallHeight, (spec.wallHeight / scY) * 0.95 * scY) +
+                (spec.hasSecondStory ? 3.2 * scY : 0.6);
+              if (ey >= bFloorY - 0.8 && ey <= bCeilY + 1.2) {
                 return `building:${br.id}`;
               }
             }
@@ -17516,7 +17519,31 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               if (insideFootprint || inDoorwayThreshold) {
                 heroInsideWalkInBuilding = true;
                 const scY = Math.max(0.65, rt.mesh.scale.y || 1);
-                const ceilingTopY = rtBaseY + spec.floorOffset + (spec.wallHeight / scY) * 0.62 * scY;
+                const isTwoStory = Boolean(spec.hasSecondStory);
+                const secondFloorY = rtBaseY + spec.floorOffset + (spec.secondStoryFloorOffset ?? 2.8 * scY);
+                const isUpstairs = isTwoStory && heroY >= secondFloorY - 0.6;
+                const actualWallH = isTwoStory
+                  ? Math.max(5.8 * scY, spec.wallHeight)
+                  : (spec.wallHeight / scY) * 0.62 * scY;
+
+                let ceilingTopY: number;
+                if (isUpstairs) {
+                  // Upper story ceiling headroom extends under pitched roof
+                  ceilingTopY = rtBaseY + spec.floorOffset + actualWallH + 2.2 * scY;
+                } else if (isTwoStory && spec.secondStoryDeck) {
+                  // Underneath mezzanine loft vs front open space
+                  const underDeck =
+                    lxB >= spec.secondStoryDeck.minX &&
+                    lxB <= spec.secondStoryDeck.maxX &&
+                    lzB >= spec.secondStoryDeck.minZ &&
+                    lzB <= spec.secondStoryDeck.maxZ;
+                  ceilingTopY = underDeck
+                    ? secondFloorY
+                    : rtBaseY + spec.floorOffset + actualWallH;
+                } else {
+                  ceilingTopY = rtBaseY + spec.floorOffset + actualWallH;
+                }
+
                 if (ceilingTopY < insideBuildingCeilingY) {
                   insideBuildingCeilingY = ceilingTopY;
                 }

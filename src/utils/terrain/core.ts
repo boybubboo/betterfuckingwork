@@ -1973,6 +1973,22 @@ export interface WalkInBuildingSpec {
   floorOffset: number;
   wallHeight: number;
   wallThick: number;
+  hasSecondStory?: boolean;
+  secondStoryFloorOffset?: number;
+  secondStoryDeck?: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  };
+  staircase?: {
+    minX: number;
+    maxX: number;
+    bottomZ: number;
+    topZ: number;
+    bottomY: number;
+    topY: number;
+  };
 }
 
 export function getWalkInBuildingSpec(ent: {
@@ -1996,6 +2012,22 @@ export function getWalkInBuildingSpec(ent: {
       floorOffset: 0.16,
       wallHeight: 6.4 * s,
       wallThick: 0.36 * s,
+      hasSecondStory: true,
+      secondStoryFloorOffset: 2.85 * s,
+      secondStoryDeck: {
+        minX: -6.85 * s,
+        maxX: 6.85 * s,
+        minZ: -5.45 * s,
+        maxZ: 0.45 * s,
+      },
+      staircase: {
+        minX: -6.85 * s,
+        maxX: -5.15 * s,
+        bottomZ: 3.55 * s,
+        topZ: 0.45 * s,
+        bottomY: 0.16 * s,
+        topY: 2.85 * s,
+      },
     };
   }
   if (lowerName.includes('blacksmith') || lowerName.includes('smithy') || lowerName.includes('forge') || lowerNotes.includes('blacksmith')) {
@@ -2016,8 +2048,24 @@ export function getWalkInBuildingSpec(ent: {
       halfD: 5.2 * s,
       doorHalfW: 1.4 * s,
       floorOffset: 0.18,
-      wallHeight: 5.4 * s,
+      wallHeight: 5.8 * s,
       wallThick: 0.34 * s,
+      hasSecondStory: true,
+      secondStoryFloorOffset: 2.75 * s,
+      secondStoryDeck: {
+        minX: -6.05 * s,
+        maxX: 6.05 * s,
+        minZ: -4.85 * s,
+        maxZ: 0.45 * s,
+      },
+      staircase: {
+        minX: -6.05 * s,
+        maxX: -4.45 * s,
+        bottomZ: 3.45 * s,
+        topZ: 0.45 * s,
+        bottomY: 0.18 * s,
+        topY: 2.75 * s,
+      },
     };
   }
   if (lowerName.includes('modern') || lowerName.includes('gallery') || lowerName.includes('penthouse') || lowerName.includes('lodge') || lowerNotes.includes('modernbuilding')) {
@@ -2027,8 +2075,24 @@ export function getWalkInBuildingSpec(ent: {
       halfD: 5.2 * s,
       doorHalfW: 1.4 * s,
       floorOffset: 0.16,
-      wallHeight: 5.4 * s,
+      wallHeight: 5.8 * s,
       wallThick: 0.34 * s,
+      hasSecondStory: true,
+      secondStoryFloorOffset: 2.75 * s,
+      secondStoryDeck: {
+        minX: -6.05 * s,
+        maxX: 6.05 * s,
+        minZ: -4.85 * s,
+        maxZ: 0.45 * s,
+      },
+      staircase: {
+        minX: -6.05 * s,
+        maxX: -4.45 * s,
+        bottomZ: 3.45 * s,
+        topZ: 0.45 * s,
+        bottomY: 0.16 * s,
+        topY: 2.75 * s,
+      },
     };
   }
   if (lowerName.includes('temple') || lowerName.includes('shrine') || lowerName.includes('sanctum') || lowerNotes.includes('stoneshrine') || lowerNotes.includes('temple')) {
@@ -2053,12 +2117,28 @@ export function getWalkInBuildingSpec(ent: {
   ) {
     return {
       buildingType: 'cottage',
-      halfW: 5.2 * s,
-      halfD: 4.4 * s,
+      halfW: 5.4 * s,
+      halfD: 4.6 * s,
       doorHalfW: 1.25 * s,
       floorOffset: 0.16,
-      wallHeight: 4.8 * s,
+      wallHeight: 5.8 * s,
       wallThick: 0.32 * s,
+      hasSecondStory: true,
+      secondStoryFloorOffset: 2.70 * s,
+      secondStoryDeck: {
+        minX: -5.05 * s,
+        maxX: 5.05 * s,
+        minZ: -4.25 * s,
+        maxZ: 0.35 * s,
+      },
+      staircase: {
+        minX: 3.45 * s,
+        maxX: 5.05 * s,
+        bottomZ: 3.35 * s,
+        topZ: 0.35 * s,
+        bottomY: 0.16 * s,
+        topY: 2.70 * s,
+      },
     };
   }
   return null;
@@ -2959,6 +3039,22 @@ interface CachedHeightSurface {
   southEndZ: number;
   northEndX: number;
   northEndZ: number;
+  hasSecondStory?: boolean;
+  secondStoryFloorOffset?: number;
+  secondStoryDeck?: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  };
+  staircase?: {
+    minX: number;
+    maxX: number;
+    bottomZ: number;
+    topZ: number;
+    bottomY: number;
+    topY: number;
+  };
 }
 
 interface CachedLevelSurfacesEntry {
@@ -3090,6 +3186,10 @@ function getCachedLevelHeightSurfaces(level: GameLevel): CachedHeightSurface[] {
         southEndZ: 0,
         northEndX: 0,
         northEndZ: 0,
+        hasSecondStory: walkInSpec.hasSecondStory,
+        secondStoryFloorOffset: walkInSpec.secondStoryFloorOffset,
+        secondStoryDeck: walkInSpec.secondStoryDeck,
+        staircase: walkInSpec.staircase,
       });
     }
   }
@@ -3234,7 +3334,44 @@ export function sampleLevelHeight(level: GameLevel, x: number, z: number, actorY
       }
     } else {
       const buildingGroundY = sampleTerrainHeight(level.terrain, surf.wx, surf.wz) + surf.elevationY;
-      h = Math.max(h, buildingGroundY + surf.floorOffset);
+      const groundFloorY = buildingGroundY + surf.floorOffset;
+
+      if (surf.hasSecondStory && surf.staircase && surf.secondStoryDeck) {
+        const st = surf.staircase;
+        const deck = surf.secondStoryDeck;
+        const secondFloorY = buildingGroundY + (surf.secondStoryFloorOffset ?? 2.8 * surf.s);
+
+        // 1. Solid Walkable Staircase ramp check
+        if (
+          lx >= Math.min(st.minX, st.maxX) - 0.15 &&
+          lx <= Math.max(st.minX, st.maxX) + 0.15 &&
+          lz >= Math.min(st.topZ, st.bottomZ) - 0.25 &&
+          lz <= Math.max(st.topZ, st.bottomZ) + 0.25
+        ) {
+          const run = st.bottomZ - st.topZ;
+          const t = Math.max(0, Math.min(1, (st.bottomZ - lz) / (Math.abs(run) > 0.001 ? run : 1)));
+          const stairY = buildingGroundY + (st.bottomY + (st.topY - st.bottomY) * t);
+          if (actorY === undefined || (actorY >= stairY - 1.25 && actorY <= stairY + 2.5)) {
+            h = Math.max(h, stairY);
+            continue;
+          }
+        }
+
+        // 2. Solid Second-Story Floor Deck check
+        if (
+          lx >= deck.minX - 0.15 &&
+          lx <= deck.maxX + 0.15 &&
+          lz >= deck.minZ - 0.15 &&
+          lz <= deck.maxZ + 0.15
+        ) {
+          if (actorY !== undefined && actorY >= secondFloorY - 1.25) {
+            h = Math.max(h, secondFloorY);
+            continue;
+          }
+        }
+      }
+
+      h = Math.max(h, groundFloorY);
     }
   }
 
